@@ -17,7 +17,7 @@
      la versión más nueva del formulario cuando hay señal).
    ============================================================ */
 
-const CACHE_NAME = 'ssta-portal-v173';
+const CACHE_NAME = 'ssta-portal-v192';
 
 const PAGES = [
   './',
@@ -100,14 +100,17 @@ const STATIC_ASSETS = [
   './equipo.html',
   './bitacora.html',
   './presupuesto.html', './presupuesto.app.js',
-  './empezar.html', './empezar.app.js', './empezar-reglas.js', './guia-preguntas.js',
-  './informe-mes.html', './informe-mes.app.js', './informe-mes-reglas.js', './pantalla-planta.html', './pantalla-planta.app.js', './i18n.js', './i18n-en.js',
+  './empezar.html', './empezar.app.js', './empezar-reglas.js', './guia-preguntas.js', './agenda-tareas.js',
+  './auditor-enlaces.js',
+  './lector-examen.js', './pdfjs.min.js', './pdfjs.worker.min.js',
+  './informe-mes.html', './informe-mes.app.js', './informe-mes-reglas.js', './frases-indicadores.js', './paquete-auditoria.js',
+  './pantalla-planta.html', './pantalla-planta.app.js', './i18n.js', './i18n-en.js',
   './ficha.html',
   './verificar.html',
   './habeas.html',
   './auditor.html',
   './mis-avisos.html',
-  './normograma.html',
+  './normograma.html', './normograma-app.js',
   './licencia.html',
   './licencia.js',
   './contratista-portal.html',
@@ -137,6 +140,7 @@ const STATIC_ASSETS = [
   './kit-documental.js',
   './valida.js',
   './comite-emergencias.html',
+  './reuniones.html',
   './percepcion-peligros.html',
   './encuesta-cliente.html',
   './proveedores.html',
@@ -153,7 +157,7 @@ const STATIC_ASSETS = [
   './papelera.html',
   './accesibilidad.html',
   './matrices-iso.html',
-  './medevac.html',
+  './medevac.html', './medevac-app.js', './docs-trabajadores.html',
   './404.html',
   './og.png',
   './consola.css',
@@ -175,19 +179,26 @@ const APP_SHELL = [...PAGES, ...STATIC_ASSETS, OFFLINE_PAGE];
 /* v144: en la PRIMERA visita solo se descarga el núcleo de obra (≈ lo que usa un trabajador o supervisor
    en campo). Antes se bajaban 107 archivos (≈1,2 MB) por datos móviles. El resto se guarda al abrirlo
    y, si el celular está en wifi y sin «ahorro de datos», se completa en segundo plano. */
-const NUCLEO = ['./', './index.html', './preoperacional.html', './reportes.html', './ats.html', './medevac.html', './buzon.html',
+const NUCLEO = ['./', './index.html', './preoperacional.html', './reportes.html', './ats.html', './medevac.html', './medevac-app.js', './buzon.html',
   './permiso-trabajo-alturas.html', './permiso-trabajo-caliente.html', './permiso-espacios-confinados.html', './permiso-izajes-cargas.html', './permiso-trabajo-electrico.html',
   './personal-autorizado.html', './asistencia.html', './dashboard.html', './ayuda.html', OFFLINE_PAGE,
   './common.css', './common.js', './config.js', './empresa.js', './empresa-motor.js', './dialogo.js', './valida.js', './iconos-emoji.js', './sgsst.css', './sgsst-ui.js',
   './permiso-core.js', './qr.js', './preop-formularios.js', './preop-base.js', './ats-catalogo.js', './ayuda-guias.js', './manifest.json', './icon-192.png', './logo-empresa.svg',
-  './fonts/plex-sans-400.woff2', './fonts/plex-sans-600.woff2', './empezar-reglas.js', './guia-preguntas.js',
+  './fonts/plex-sans-400.woff2', './fonts/plex-sans-600.woff2', './empezar-reglas.js', './guia-preguntas.js', './agenda-tareas.js',
   /* v163: el JS propio de cada pantalla del núcleo (sin esto, ATS y Reportes abrían sin su código en la primera instalación sin señal) */
-  './ats.app.js', './reportes.app.js', './registros.js', './cifrado.js', './licencia.js'];
+  './ats.app.js', './reportes.app.js', './lector-examen.js', './registros.js', './cifrado.js', './licencia.js'];
 const RESTO = APP_SHELL.filter((u) => NUCLEO.indexOf(u) === -1 && !/og\.png$|icon-512/.test(u));
 function datosBaratos() { const c = self.navigator && self.navigator.connection; return !!c && !c.saveData && (c.type === 'wifi' || c.type === 'ethernet'); }
 // v145: siempre la copia nueva del servidor (no la de la caché HTTP del navegador), para no guardar un archivo viejo toda la versión.
 const fresco = (url) => new Request(url, { cache: 'reload' });
-function guardarTodos(lista) { return caches.open(CACHE_NAME).then((cache) => Promise.all(lista.map((url) => cache.match(url).then((ya) => ya || fetch(fresco(url)).then((r) => { if (r && r.ok) return cache.put(url, r); })).catch(() => {})))); }
+// v190: de a 5 archivos a la vez (antes más de 100 descargas al tiempo ahogaban los celulares sencillos y los datos móviles)
+function guardarTodos(lista) {
+  return caches.open(CACHE_NAME).then(async (cache) => {
+    for (let i = 0; i < lista.length; i += 5) {
+      await Promise.all(lista.slice(i, i + 5).map((url) => cache.match(url).then((ya) => ya || fetch(fresco(url)).then((r) => { if (r && r.ok) return cache.put(url, r); })).catch(() => {})));
+    }
+  });
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

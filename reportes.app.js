@@ -26,7 +26,7 @@ const CAUSAS = {
   trabajo: ['Liderazgo o supervisión inadecuada', 'Ingeniería o diseño inadecuado', 'Compras inadecuadas (equipos, EPP, materiales)', 'Mantenimiento inadecuado', 'Herramientas o equipos inadecuados',
     'Estándares o procedimientos inadecuados o inexistentes', 'Desgaste por uso normal', 'Abuso o mal uso', 'Comunicación deficiente']
 };
-let filas = [], acciones = [], tab = 'abiertos', clase = '', actual = null, fotosNuevo = null, padsEquipo = 0;
+let padsTestigo = 0, filas = [], acciones = [], tab = 'abiertos', clase = '', actual = null, fotosNuevo = null, padsEquipo = 0;
 /* v109: PQRS (las mismas de Calidad → PQRS: tipo de registro «pqrs») y filtros de las cifras */
 let pqrs = [], filtro = '', fotosPqrs = null, conLista = false;
 const PQ = 'PQRS';
@@ -99,7 +99,7 @@ $('nAccionTomada').addEventListener('change', (e)=> {
 $('nCategoria').addEventListener('change', ()=> { $('nCategoriaOtra').hidden = $('nCategoria').value !== 'Otros'; });
 
 async function cargar(){
-  if (UI.avisoServidor($('avisoSrv'))) { $('lista').innerHTML = ''; $('btnReportar').disabled = true; return; }
+  if (UI.avisoServidor($('avisoSrv'))) { $('lista').innerHTML = ''; $('btnReportar').disabled = true; if ($('btnAccidente')) $('btnAccidente').disabled = true; return; }
   // Con usuarios, cualquiera puede REPORTAR sin entrar; la lista sí es solo para usuarios.
   const r = await SGSST.listar('reporte,pqrs', { sinPedir: true });
   UI.avisoCopia($('avisoCopia'), r);
@@ -114,7 +114,7 @@ async function cargar(){
   }
   if ($('btnEntrarRep')) $('btnEntrarRep').addEventListener('click', ()=> Sesion.pedir());
   conLista = !r.sinSesion;
-  filas = r.rows.filter((x)=> x.tipo !== 'pqrs'); pqrs = r.rows.filter((x)=> x.tipo === 'pqrs');
+  filas = r.rows.filter((x)=> x.tipo !== 'pqrs'); histDocs = null; pqrs = r.rows.filter((x)=> x.tipo === 'pqrs');
   pintar();
 }
 /* ── Lo que falta (cifras clicables → lista filtrada) ── */
@@ -173,6 +173,7 @@ function pintar(){
   $('pendLegales').innerHTML = pend.map(({ x, p })=> '<button type="button" class="plazo ' + p.c + '" data-id="' + esc(x.id) + '" style="width:100%;text-align:left;cursor:pointer;font-family:inherit;"><b>' + esc(p.t) + '</b>' + esc(x.resumen.clase + ' · ' + UI.corta(x.resumen.fecha) + ' · ' + (x.resumen.lesionado || x.resumen.lugar || '')) + '</button>').join('');
   if (tab === 'pqrs') { pintarPqrs(q); return; }
   if (tab === 'investigaciones') { pintarInvestigaciones(q); return; }
+  if (tab === 'accidentes') { pintarHistorialAT(q); return; }
   let l = tab === 'abiertos' ? ab : tab === 'accidentes' ? filas.filter((x)=> x.resumen.clase === AT) : filas.slice();
   if (filtro) l = l.filter(FILTROS[filtro][1]);
   if (q) l = l.filter((x)=> UI.norm([x.resumen.lugar, x.resumen.descripcion, x.resumen.lesionado, x.resumen.reportadoPor, x.resumen.centro].join(' ')).includes(q));
@@ -186,6 +187,135 @@ function pintar(){
   }).join('') : '<div class="empty">' + (filas.length ? 'Nada en esta lista.' : 'Todavía no hay reportes. Cada acto o condición insegura reportado a tiempo es un accidente que no pasa.') + '</div>';
 }
 
+
+/* ════════════════════════════════════════════════════════════════════════
+   v184 · Costo del accidente y historial de accidentalidad
+   Igual que el Excel de indicadores de accidentalidad (hoja «Costo Accidentalidad» y «Detalle ATEL»):
+   - Costo: salario base + prestaciones → valor día → valor del ausentismo; horas perdidas de otras personas
+     (proceso, paro, gestión humana, SST, seguimiento, mano de obra del plan) = horas × personas × valor hora;
+     materiales, maquinaria, equipos y herramientas, daños a terceros y pérdidas al ambiente = cantidad × valor;
+     menos el reembolso de incapacidades de la EPS/ARL = pérdida total. Sin diagnóstico (dato de salud).
+   - Historial: cada accidente con el trabajador, tipo, días, lugar, lesión, parte, agente, mecanismo, causas y
+     costo; totales del año y descarga en Excel con las columnas de «Detalle ATEL».
+   ════════════════════════════════════════════════════════════════════════ */
+const COSTO_TIEMPOS = [['proceso', 'Tiempo perdido del personal directo del proceso'], ['paro', 'Tiempo de paro del proceso'], ['gh', 'Tiempo de gestión humana (oficina de personal)'],
+  ['sst', 'Tiempo dedicado por SST (investigación, reportes)'], ['seguimiento', 'Seguimiento a la implementación de los controles'], ['planObra', 'Mano de obra en el plan de acción del accidente']];
+const COSTO_MATERIALES = [['materiales', 'Otros materiales de producción'], ['maquinaria', 'Recuperación de maquinaria'], ['equipos', 'Mantenimiento de equipos y herramientas'], ['terceros',
+  'Bienes y daños a terceros'], ['ambiente', 'Pérdidas al ambiente']];
+const PRESTACIONES = 0.1975;   // como el Excel: 454.250 sobre 2.300.000
+const pesos = (n)=> '$ ' + Math.round(Number(n) || 0).toLocaleString('es-CO');
+/** Pura: total del costo. c = {salario, prestaciones, dias, tiempos:{k:{horas, personas, valorHora}}, materiales:{k:{descripcion, cantidad, valor}}, reembolso} */
+function calcularCosto(c, dias){
+  c = c || {};
+  const sal = Number(c.salario) || 0, pre = c.prestaciones === '' || c.prestaciones == null ? Math.round(sal * PRESTACIONES) : Number(c.prestaciones) || 0;
+  const valorDia = (sal + pre) / 30, d = Number(dias != null ? dias : c.dias) || 0, ausentismo = valorDia * d;
+  let tiempos = 0; COSTO_TIEMPOS.forEach(([k])=> { const t = (c.tiempos || {})[k] || {}; tiempos += (Number(t.horas) || 0) * (Number(t.personas) || 0) * (Number(t.valorHora) || 0); });
+  let materiales = 0; COSTO_MATERIALES.forEach(([k])=> { const m = (c.materiales || {})[k] || {}; materiales += (Number(m.cantidad) || 0) * (Number(m.valor) || 0); });
+  const costo = ausentismo + tiempos + materiales, reembolso = Number(c.reembolso) || 0;
+  return { prestaciones: pre, valorDia, ausentismo, tiempos, materiales, costo, reembolso, perdida: costo - reembolso };
+}
+function pintarCosto(d){
+  let caja = $('dCosto');
+  if (d.clase !== AT) { if (caja) caja.hidden = true; return; }
+  if (!caja) { caja = document.createElement('div'); caja.className = 'card'; caja.id = 'dCosto'; $('dFurat').insertAdjacentElement('afterend', caja); }
+  caja.hidden = false;
+  const c = d.costo || {}, inv = d.investigacion || {}, fu = inv.furat || {};
+  const sal = c.salario || fu.salario || '', r = calcularCosto(Object.assign({}, c, { salario: sal }), d.diasIncapacidad);
+  caja.innerHTML = '<details' + (c.salario ? '' : ' open') + '><summary class="costo-cab"><span>Costo del accidente</span><b>' + pesos(r.perdida) + '</b></summary>' +
+    '<p class="ayuda">Lo que le costó a la empresa (como la hoja «Costo Accidentalidad»). Los días de incapacidad salen de arriba (' + (d.diasIncapacidad || 0) + '). Sin diagnóstico.</p>' +
+    '<div class="grid2"><div class="field"><label for="cSal">Salario base mensual</label><input type="number" min="0" id="cSal" value="' + esc(sal) + '"></div>' +
+    '<div class="field"><label for="cPre">Prestaciones (vacío = ' + Math.round(PRESTACIONES * 1000) / 10 + ' %)</label><input type="number" min="0" id="cPre" value="' +
+      esc(c.prestaciones == null ? '' : c.prestaciones) + '"></div></div>' +
+    '<details class="costo-sec"><summary>Tiempo de otras personas <small>horas × personas × valor hora</small></summary>' +
+    COSTO_TIEMPOS.map(([k, t])=> { const v = (c.tiempos || {})[k] || {}; return '<div class="costo-fila"><div class="m"><b>' + esc(t) + '</b></div><div class="grid3">' +
+      '<div class="field"><label>Horas</label><input type="number" min="0" step="0.5" data-ct="' + k + '|horas" value="' + esc(v.horas || '') + '"></div>' +
+      '<div class="field"><label>Personas</label><input type="number" min="0" data-ct="' + k + '|personas" value="' + esc(v.personas || '') + '"></div>' +
+      '<div class="field"><label>Valor hora</label><input type="number" min="0" data-ct="' + k + '|valorHora" value="' + esc(v.valorHora || '') + '"></div></div></div>'; }).join('') +
+    '</details><details class="costo-sec"><summary>Materiales, equipos y daños <small>cantidad × valor</small></summary>' +
+    COSTO_MATERIALES.map(([k, t])=> { const v = (c.materiales || {})[k] || {}; return '<div class="costo-fila"><div class="m"><b>' + esc(t) + '</b></div><div class="grid3">' +
+      '<div class="field"><label>Descripción</label><input type="text" data-cm="' + k + '|descripcion" value="' + esc(v.descripcion || '') + '"></div>' +
+      '<div class="field"><label>Cantidad</label><input type="number" min="0" data-cm="' + k + '|cantidad" value="' + esc(v.cantidad || '') + '"></div>' +
+      '<div class="field"><label>Valor unitario</label><input type="number" min="0" data-cm="' + k + '|valor" value="' + esc(v.valor || '') + '"></div></div></div>'; }).join('') +
+    '</details><div class="field u-mt8"><label for="cReem">Reembolso de incapacidades (EPS o ARL)</label><input type="number" min="0" id="cReem" value="' + esc(c.reembolso || '') + '"></div>' +
+    '<div id="cRes"></div><button type="button" class="btn amber" id="cOk">Guardar el costo</button></details>';
+  const leerC = ()=> { const o = { salario: $('cSal').value, prestaciones: $('cPre').value === '' ? null : $('cPre').value, reembolso: $('cReem').value, tiempos: {}, materiales: {} };
+    caja.querySelectorAll('[data-ct]').forEach((i)=> { const [k, f] = i.dataset.ct.split('|'); (o.tiempos[k] = o.tiempos[k] || {})[f] = i.value; });
+    caja.querySelectorAll('[data-cm]').forEach((i)=> { const [k, f] = i.dataset.cm.split('|'); (o.materiales[k] = o.materiales[k] || {})[f] = i.value; }); return o; };
+  const res = ()=> { const x = calcularCosto(leerC(), d.diasIncapacidad);
+    $('cRes').innerHTML = '<table class="tabla u-mt8"><tr><td>Valor del día (salario + prestaciones ÷ 30)</td><td class="n">' + pesos(x.valorDia) + '</td></tr><tr><td>Ausentismo (' +
+      (d.diasIncapacidad || 0) + ' días)</td><td class="n">' + pesos(x.ausentismo) + '</td></tr>' +
+      '<tr><td>Tiempo de otras personas</td><td class="n">' + pesos(x.tiempos) + '</td></tr><tr><td>Materiales, equipos y daños</td><td class="n">' + pesos(x.materiales) + '</td></tr>' +
+      '<tr><td><b>Costo del accidente</b></td><td class="n"><b>' + pesos(x.costo) + '</b></td></tr><tr><td>Menos reembolso</td><td class="n">' + pesos(x.reembolso) +
+        '</td></tr><tr><td><b>Pérdida total</b></td><td class="n"><b>' + pesos(x.perdida) + '</b></td></tr></table>'; };
+  caja.oninput = res; res();   // v190: un solo oyente (antes se sumaba uno cada vez que se pintaba)
+  $('cOk').addEventListener('click', async ()=> { const o = leerC(), x = calcularCosto(o, d.diasIncapacidad); o.total = Math.round(x.perdida); o.costo = Math.round(x.costo);
+    await parche({ costo: o }, '✓ Costo guardado: ' + pesos(x.perdida)); });
+}
+/** Edad en el rango del Excel («31 - 35») a la fecha del accidente. */
+function rangoEdad(nac, f){ if (!nac || !f) return ''; const e = Math.floor((Date.parse(f) - Date.parse(nac)) / (365.25 * 864e5)); if (!(e > 0)) return '';
+  const a = Math.floor((e - 1) / 5) * 5 + 1; return e < 18 ? 'Menor de 18' : e <= 20 ? '18 - 20' : a + ' - ' + (a + 4); }   // v190: sin rangos que se cruzan
+let histDocs = null, histAnio = '';
+async function pintarHistorialAT(q){
+  const at = filas.filter((x)=> x.resumen.clase === AT).sort((a, b)=> String(b.resumen.fecha).localeCompare(String(a.resumen.fecha)));
+  const anios = [...new Set(at.map((x)=> String(x.resumen.fecha).slice(0, 4)))].filter(Boolean).sort().reverse();
+  if (!histAnio) histAnio = anios[0] || UI.hoy().slice(0, 4);
+  $('lista').innerHTML = '<div class="card"><h2>Historial de accidentalidad</h2><div class="empty">Cargando los accidentes…</div></div>';
+  if (!histDocs) { histDocs = {}; await Promise.all(at.map(async (x)=> { try { histDocs[x.id] = await SGSST.doc(x.id); } catch (e) {} })); }
+  const deAnio = at.filter((x)=> histAnio === 'todos' || String(x.resumen.fecha).slice(0, 4) === histAnio).filter((x)=> !q || UI.norm([x.resumen.lesionado, x.resumen.lugar,
+    x.resumen.descripcion].join(' ')).includes(q));
+  const filasH = deAnio.map((x)=> histFila(x, histDocs[x.id] || {}));
+  const tot = (k)=> filasH.reduce((s, f)=> s + (Number(f[k]) || 0), 0), cuenta = (k)=> { const m = {}; filasH.forEach((f)=> { if (f[k]) m[f[k]] = (m[f[k]] || 0) +
+    1; }); return Object.entries(m).sort((a, b)=> b[1] - a[1]).slice(0, 3); };
+  const top = (k, t)=> { const c = cuenta(k); return c.length ? '<div class="m"><b>' + t + ':</b> ' + c.map(([v, n])=> esc(v) + ' (' + n + ')').join(' · ') + '</div>' : ''; };
+  $('lista').innerHTML = '<div class="card"><div class="fila" style="align-items:center;gap:8px;flex-wrap:wrap;"><h2 style="margin:0">Historial de accidentalidad</h2>' +
+    '<select id="hAnio" class="h-anio" aria-label="Año">' + ['todos'].concat(anios.length ? anios : [histAnio]).map((a)=> '<option value="' + a + '"' + (a === histAnio ? ' selected' : '') + '>' +
+      (a === 'todos' ? 'Todos los años' : a) + '</option>').join('') + '</select></div>' +
+    '<div class="kpis u-mt8">' + kpiH(filasH.length, 'accidentes de trabajo') + kpiH(filasH.filter((f)=> f.tipo === 'A.T. con tiempo perdido').length, 'con tiempo perdido') +
+      kpiH(tot('dias'), 'días de incapacidad') +
+    kpiH(pesos(tot('costo')), 'costo total') + kpiH(filasH.filter((f)=> f.investigado).length + ' de ' + filasH.length, 'investigados') + '</div>' +
+    top('parte', 'Parte del cuerpo más afectada') + top('mecanismo', 'Mecanismo más frecuente') + top('agente', 'Agente') + top('cargo', 'Cargos') +
+    '<div class="fila-btn u-mt8"><button type="button" class="btn amber" id="hNuevo">🚑 Registrar un accidente</button><button type="button" class="btn ghost" id="hExcel">Descargar' +
+      ' «Detalle ATEL» (Excel)</button></div></div>' +
+    (filasH.length ? filasH.map((f)=> '<button type="button" class="item ' + (f.investigado ? 'ok' : 'pronto') + '" data-id="' + esc(f.id) + '"><div class="fila"><div><div class="t">' +
+      esc(UI.corta(f.fecha)) + ' · ' + esc(f.nombre || 'Sin nombre') + (f.cargo ? ' · ' + esc(f.cargo) : '') + '</div>' +
+      '<div class="m">' + esc([f.tipo, f.dias ? f.dias + ' día(s)' : '', f.lesion, f.parte, f.mecanismo].filter(Boolean).join(' · ')) + '</div><div class="m">' +
+        esc(String(f.descripcion || '').slice(0, 160)) + '</div></div>' +
+      '<span class="chip ' + (f.costo ? '' : 'gris') + '">' + (f.costo ? pesos(f.costo) : 'sin costo') +
+        '</span></div></button>').join('') : '<div class="empty">No hay accidentes de trabajo en ' + esc(histAnio === 'todos' ? 'el portal' : histAnio) + '.</div>');
+  $('hAnio').addEventListener('change', ()=> { histAnio = $('hAnio').value; pintarHistorialAT(q); });
+  $('hNuevo').addEventListener('click', ()=> { nuevo(); ponerClase(AT); });
+  $('hExcel').addEventListener('click', ()=> excelATEL(filasH));
+}
+const kpiH = (v, n)=> '<div class="kpi"><div class="v">' + esc(String(v)) + '</div><div class="n">' + esc(n) + '</div></div>';
+/** Una fila del historial (las columnas de «Detalle ATEL»), desde el reporte y su investigación. */
+function histFila(x, d){
+  const s = x.resumen, inv = d.investigacion || {}, fu = inv.furat || {}, l = d.lesionado || {}, c = inv.causas || {};
+  const dias = Number(d.diasIncapacidad || s.diasIncapacidad) || 0, costo = d.costo ? (Number(d.costo.total) || calcularCosto(d.costo, dias).perdida) : 0;
+  return { id: x.id, nombre: l.nombre || s.lesionado || [fu.nombre1, fu.nombre2, fu.apellido1, fu.apellido2].filter(Boolean).join(' '), cedula: l.cedula || fu.numId || '',
+    edad: rangoEdad(fu.nacimiento, d.fecha), sexo: fu.sexo || '',
+    escolaridad: fu.escolaridad || '', vinculacion: fu.vinculacion || '', tipo: d.mortal ? 'A.T. mortal' : dias > 0 ? 'A.T. con tiempo perdido' : 'A.T. sin tiempo perdido',
+      fecha: d.fecha || s.fecha, dias,
+    descripcion: inv.hechos || d.descripcion || s.descripcion || '', municipio: fu.municipioAcc || '', depto: fu.deptoAcc || '',
+      sitio: [].concat(fu.sitio || []).join(', ') || d.lugar || s.lugar || '', cliente: d.centro || s.centro || '',
+    lesion: [].concat(fu.lesion || l.tipoLesion || []).join(', '), parte: [].concat(fu.parte || l.parteCuerpo || []).join(', '), agente: fu.agente || l.agente || '',
+      mecanismo: fu.mecanismo || l.mecanismo || '', cargo: l.cargo || fu.cargo || '',
+    fPersonales: (c.personales || []).join('; '), fTrabajo: (c.trabajo || []).join('; '), actos: (c.actos || []).join('; '), condiciones: (c.condiciones || []).join('; '),
+      investigado: inv.estado === 'CERRADA' || !!inv.raiz, costo };
+}
+function excelATEL(filasH){
+  const cols = [['N.º', null], ['Nombre completo', 'nombre'], ['Número de cédula', 'cedula'], ['Edad (años)', 'edad'], ['Sexo', 'sexo'], ['Escolaridad', 'escolaridad'],
+    ['Tipo de vinculación', 'vinculacion'], ['Tipo', 'tipo'], ['Fecha', 'fecha'],
+    ['Días de incapacidad', 'dias'], ['Descripción breve del evento', 'descripcion'], ['Ciudad / municipio', 'municipio'], ['Departamento', 'depto'], ['Sitio del evento', 'sitio'],
+      ['Cliente / centro', 'cliente'], ['Tipo de lesión', 'lesion'],
+    ['Parte del cuerpo afectada', 'parte'], ['Agente', 'agente'], ['Mecanismo', 'mecanismo'], ['Factores personales', 'fPersonales'], ['Factores de trabajo', 'fTrabajo'],
+      ['Actos subestándar', 'actos'], ['Condiciones subestándar', 'condiciones'], ['Costo del accidente', 'costo']];
+  const cel = (v)=> { let t = String(v == null ? '' : v).replace(/\r?\n/g, ' '); if (/^[=+\-@\t\r]/.test(t) && !/^[-+]?\d[\d.,]*$/.test(t)) t = "'" + t; return /[;"]/.test(t) ? '"'
+      + t.replace(/"/g, '""') + '"' : t; };
+  const csv = '﻿' + [cols.map((c)=> c[0]).join(';')].concat(filasH.slice().reverse().map((f, i)=> cols.map(([, k])=> cel(k ? f[k] : i + 1)).join(';'))).join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })); a.download = 'Detalle-ATEL_' + (histAnio || 'todos') + '.csv';
+  document.body.appendChild(a); a.click(); setTimeout(()=> { URL.revokeObjectURL(a.href); a.remove(); }, 3000);
+}
+
 /* v161 · Investigación de accidentes: todos los accidentes e incidentes con el estado de su investigación,
    el plazo de 15 días y el acceso directo a investigarlos o a sacar el formato. */
 function pintarInvestigaciones(q){
@@ -193,7 +323,10 @@ function pintarInvestigaciones(q){
   if (q) l = l.filter((x)=> UI.norm([x.resumen.lugar, x.resumen.descripcion, x.resumen.lesionado].join(' ')).includes(q));
   const est = (x)=> (x.resumen.investigacion || {}).estado || 'PENDIENTE';
   l.sort((a, b)=> (est(a) === 'CERRADA') - (est(b) === 'CERRADA') || String(b.resumen.fecha).localeCompare(String(a.resumen.fecha)));
-  $('lista').innerHTML = '<div class="aviso">Para investigar un accidente primero se reporta (con los datos del FURAT). <button type="button" class="btn-mini" id="btnNuevoAt">⚠️ Reportar un accidente o incidente</button></div>' +
+  $('lista').innerHTML = '<div class="card"><h2>Investigar un accidente</h2><p class="ayuda u-mtn4">1. Regístralo (o súbelo desde el FURAT radicado). 2. Tócalo en la lista de abajo y' +
+    ' llena la investigación (plazo: 15 días).</p>' +
+    '<div class="fila-btn"><button type="button" class="btn rojo" id="btnNuevoAt">🚑 Registrar un accidente</button><button type="button" class="btn ghost" id="btnNuevoAtFurat">📄' +
+      ' Registrar desde el FURAT (PDF)</button><button type="button" class="btn ghost" id="btnNuevoInc">Registrar un incidente</button></div></div>' +
     (l.length ? l.map((x)=> { const s = x.resumen, e = est(x), lim = Festivos.sumarDias(s.fecha, 15), venc = e !== 'CERRADA' && lim < UI.hoy();
       const c = e === 'CERRADA' ? 'ok' : venc ? 'mal' : 'pronto';
       return '<button type="button" class="item ' + c + '" data-id="' + esc(x.id) + '" data-inv="1"><div class="fila"><div><div class="t">' + iconoClase(s.clase) + ' ' + esc(s.clase) + (s.lesionado ? ' · ' + esc(s.lesionado) : '') + '</div>' +
@@ -202,6 +335,8 @@ function pintarInvestigaciones(q){
         '<span class="chip ' + c + '">' + esc(e === 'CERRADA' ? 'Investigada' : e === 'EN CURSO' ? 'En curso' : 'Por investigar') + '</span></div></button>'; }).join('')
       : '<div class="empty">No hay accidentes ni incidentes reportados.</div>');
   $('btnNuevoAt').addEventListener('click', ()=> { nuevo(); ponerClase(AT); });
+  $('btnNuevoAtFurat').addEventListener('click', ()=> abrirFurat('nuevo'));
+  $('btnNuevoInc').addEventListener('click', ()=> { nuevo(); ponerClase('Incidente'); });
 }
 
 /* ── Nuevo reporte ── */
@@ -222,13 +357,30 @@ function ponerClase(c){
   const amplio = (obs || c === 'Incidente' || c === AT) && c !== 'Acto seguro';
   $('filaCategoria').hidden = !obs || c === 'Acto seguro'; $('filaRelacionados').hidden = !(obs || amplio);
   $('filaAccionTomada').hidden = !amplio; $('filaInmediataTxt').hidden = true;
-  $('filaPlan').hidden = $('filaConsecuencias').hidden = !amplio;
+  // v187: en el accidente de trabajo el plan y las consecuencias van en la investigación (no se piden dos veces)
+  $('filaPlan').hidden = $('filaConsecuencias').hidden = !amplio || c === AT;
+  $('lblAccionTomada').textContent = 'Acción inmediata tomada' + (c === AT ? ' (opcional)' : ' *');
   // v129: el acto seguro no lleva potencial de daño ni campo de reconocimiento.
   $('filaPot').hidden = c === 'Acto seguro'; if (c === 'Acto seguro') $('filaInmediataTxt').hidden = true;
   if (obs) pintarCategorias(c);
-
+  wizardReporte(c);
+}
+/* v182 · Accidente e incidente se llenan por pasos: ¿qué pasó? → ¿quién? → ¿dónde y cuándo? → evidencias → quién reporta.
+   «Ver todo junto» deja el formulario completo. Después de enviarlo sigue la investigación. */
+let wizRep = null;
+function wizardReporte(c){
+  if (wizRep) { wizRep.destruir(); wizRep = null; }
+  if ((c !== AT && c !== 'Incidente') || typeof PasoAPaso === 'undefined') return;
+  const f = (id)=> { const e = $(id); return e ? (e.closest('.grid2') || e.closest('.field')) : null; };
+  wizRep = PasoAPaso.montar({ antes: $('cardEvento'), fin: $('btnEnviar'), pasos: [
+    { titulo: '¿Qué pasó?', els: [f('nDesc'), $('filaPot')], validar: ()=> $('nDesc').value.trim().length < 10 ? 'Cuenta qué pasó (por lo menos una frase).' : '' },
+    { titulo: '¿Quién?', els: [c === AT ? $('cardLesion') : null, $('filaRelacionados')] },
+    { titulo: '¿Dónde y cuándo?', els: [f('nFecha'), f('nLugar'), f('nCentro')] },
+    { titulo: 'Evidencias y qué se hizo', els: [f('nFotos'), $('filaAccionTomada'), $('filaInmediataTxt'), $('filaPlan'), $('filaConsecuencias')] },
+    { titulo: 'Quién reporta', els: [$('cardQuien')] } ] });
 }
 function nuevo(){
+  furatPdfPend = null; if ($('furatLeido')) { $('furatLeido').hidden = true; $('furatLeido').innerHTML = ''; }
   const ahora = new Date(); ahora.setMinutes(ahora.getMinutes() - ahora.getTimezoneOffset());
   $('nFecha').value = ahora.toISOString().slice(0, 10); $('nHora').value = ahora.toISOString().slice(11, 16);
   ['nLugar', 'nCentro', 'nDesc', 'nInmediata', 'lNombre', 'lCedula', 'lCargo', 'nRelacionados', 'nPlan', 'nConsecuencias', 'nAccionOtra', 'nCategoriaOtra'].forEach((id)=> $(id).value = '');
@@ -244,14 +396,16 @@ function nuevo(){
   $('pAnonima').checked = false; $('pDatos').hidden = false;
   $('pTipo').querySelectorAll('button').forEach((x)=> x.classList.remove('on')); $('pPresenta').querySelectorAll('button').forEach((x)=> x.classList.remove('on'));
   $('pTipoAyuda').textContent = 'Elige una opción.'; $('pFilaEmpresa').hidden = true;
-  fotosPqrs = UI.fotos($('pFotos'), { max: 2 });
+  fotosPqrs = UI.fotos($('pFotos'), { max: 2, sinSello: true });   // v182: las PQRS pueden ser anónimas: sin GPS
   $('pPlazo').textContent = 'Plazo para responder: ' + DIAS_PQRS + ' días hábiles (a más tardar el ' + UI.corta(Festivos.sumarHabiles(UI.hoy(), DIAS_PQRS)) + ').';
   ponerClase(''); $('msgNuevo').textContent = '';
   show('scrNuevo');
 }
 /* v129: solo los tipos de reporte que la empresa ofrece (consola → Menús → Tipos de reporte). */
 (function(){
-  const ve = (t)=> typeof Empresa === 'undefined' || !Empresa.visible || Empresa.visible('reportes', t);
+  // v184: el accidente de trabajo SIEMPRE lo puede registrar SST o el administrador (aunque la empresa lo oculte a quien reporta sin usuario)
+  let rol = ''; try { rol = (typeof Sesion !== 'undefined' && Sesion.rol && Sesion.rol()) || ''; } catch (e) {}
+  const ve = (t)=> (t === 'Accidente de trabajo' && /^(admin|sst)$/.test(rol)) || typeof Empresa === 'undefined' || !Empresa.visible || Empresa.visible('reportes', t);
   document.querySelectorAll('#clases [data-c]').forEach((b)=> { if (!ve(b.dataset.c)) b.hidden = true; });
   if (!ve('Accidente de trabajo')) { const t = document.querySelector('#tabs [data-tab="accidentes"]'); if (t) t.hidden = true; }
   if (!ve('PQRS')) { const t = document.querySelector('#tabs [data-tab="pqrs"]'); if (t) t.hidden = true; }
@@ -281,7 +435,7 @@ $('btnEnviar').addEventListener('click', async ()=>{
     { el: $('nCategoria'), etiqueta: 'Categoría del acto o condición', error: ()=> $('filaCategoria').hidden ? '' : (!$('nCategoria').value ? 'elige una categoría' : ($('nCategoria').value === 'Otros' && !$('nCategoriaOtra').value.trim() ? 'escribe cuál' : '')) },
     { el: $('nDesc'), etiqueta: '¿Qué sucedió?', error: ()=> { const e = Valida.texto($('nDesc').value, 10); return e === 'es muy corto' ? 'cuenta un poco más (qué, dónde y cómo)' : e; } },
     { el: $('nRelacionados'), etiqueta: 'Persona(s), equipo(s), máquina(s) o instalaciones relacionadas', error: ()=> $('filaRelacionados').hidden ? '' : (Valida.texto($('nRelacionados').value, 3) === 'falta' ? 'escribe a quién o a qué se refiere' : '') },
-    { el: $('nAccionTomada'), etiqueta: 'Acción inmediata tomada', error: ()=> $('filaAccionTomada').hidden ? '' : (!$('nAccionTomada').querySelector('input:checked') ? 'marca una opción' : ($('nAccionTomada').querySelector('input[value="Otros"]:checked') && !$('nAccionOtra').value.trim() ? 'escribe cuál otra' : '')) },
+    { el: $('nAccionTomada'), etiqueta: 'Acción inmediata tomada', error: ()=> $('filaAccionTomada').hidden || clase === AT ? '' : (!$('nAccionTomada').querySelector('input:checked') ? 'marca una opción' : ($('nAccionTomada').querySelector('input[value="Otros"]:checked') && !$('nAccionOtra').value.trim() ? 'escribe cuál otra' : '')) },
     { el: $('lNombre'), etiqueta: 'Persona lesionada', error: ()=> clase === AT ? Valida.texto($('lNombre').value, 3) : '' },
     { el: $('lCedula'), etiqueta: 'Cédula del lesionado', error: ()=> clase === AT && $('lCedula').value.trim() ? Valida.cedula($('lCedula').value) : '' },
     { el: $('nQuien'), etiqueta: 'Quién reporta', error: ()=> anonimo ? '' : (Valida.texto($('nQuien').value, 3) === 'falta' ? 'escribe tu nombre o marca «Reportar sin dar mi nombre»' : Valida.texto($('nQuien').value, 3)) }
@@ -303,15 +457,20 @@ $('btnEnviar').addEventListener('click', async ()=>{
   if (clase === AT) {
     doc.lesionado = { nombre: $('lNombre').value.trim(), cedula: $('lCedula').value.trim(), cargo: $('lCargo').value.trim(), parteCuerpo: $('lParte').value,
       tipoLesion: $('lTipo').value, mecanismo: $('lMecanismo').value, agente: $('lAgente').value, atencion: $('lAtencion').value };
-    doc.grave = $('lGrave').checked; doc.mortal = $('lMortal').checked; doc.diasIncapacidad = 0; doc.diasCargados = 0; doc.furat = { radicado: false };
+    doc.grave = $('lGrave').checked; doc.mortal = $('lMortal').checked; doc.diasIncapacidad = 0; doc.diasCargados = 0;
+    // v190: los datos del FURAT van dentro del reporte (así no se pierden si se envía sin señal); el PDF se adjunta al llegar
+    doc.furat = furatPdfPend ? { radicado: !!(furatPdfPend.fecha || furatPdfPend.numero), fecha: furatPdfPend.fecha, numero: furatPdfPend.numero } : { radicado: false };
+    if (furatPdfPend && furatPdfPend.testigos) doc.investigacion = { estado: 'PENDIENTE',
+        furat: { testigos: furatPdfPend.testigos.split(/\s*[,;\n]\s*|\s+y\s+/).filter(Boolean).slice(0, 10).map((n)=> ({ nombre: n })) } };
   }
-  if (clase === AT || clase === 'Incidente') doc.investigacion = { estado: 'PENDIENTE' };
+  if ((clase === AT || clase === 'Incidente') && !doc.investigacion) doc.investigacion = { estado: 'PENDIENTE' };
   if (!anonimo) try { localStorage.setItem('ssta-reporta', doc.reportadoPor); } catch (e) {}
   try { if (doc.lugar) localStorage.setItem('ssta-reporta-lugar', doc.lugar); } catch (e) {}
   const id = SGSST.nuevoId('REP');
   $('btnEnviar').disabled = true; msg.textContent = 'Enviando…';
   const res = { clase, categoria: doc.categoria || '', fecha: doc.fecha, hora: doc.hora, lugar: doc.lugar, centro: doc.centro, descripcion: doc.descripcion.slice(0, 160), potencial: doc.potencial,
-    reportadoPor: anonimo ? 'Anónimo' : doc.reportadoPor, lesionado: doc.lesionado ? doc.lesionado.nombre : '', fotos: doc.fotos.length, furat: { radicado: false }, investigacion: doc.investigacion || {}, mortal: !!doc.mortal, grave: !!doc.grave };
+    reportadoPor: anonimo ? 'Anónimo' : doc.reportadoPor, lesionado: doc.lesionado ? doc.lesionado.nombre : '', fotos: doc.fotos.length, furat: doc.furat || { radicado: false },
+        investigacion: doc.investigacion || {}, mortal: !!doc.mortal, grave: !!doc.grave };
   const r = await SGSST.enviar({ action:'guardar', tipo:'reporte', id, doc }, { estado: doc.estado, fecha: doc.fecha, resumen: res });
   $('btnEnviar').disabled = false;
   if (!r.ok) { msg.textContent = Errores.texto('envió', r); return; }
@@ -323,10 +482,19 @@ $('btnEnviar').addEventListener('click', async ()=>{
     $('gCodigo').textContent = id; $('gTitulo').textContent = 'Tu reporte quedó registrado';
     const eb = document.querySelector('#scrGracias .eyebrow'), sub = document.querySelector('#scrGracias .hdr p'); if (eb) eb.textContent = 'Reporte'; if (sub) sub.textContent = 'Recibimos tu reporte';
     $('gPlazo').innerHTML = (r.enCola ? '⏳ <b>Quedó guardado en este equipo</b> y se envía solo cuando vuelva la señal.<br>' : '') + 'El encargado de seguridad lo revisará. Guarda el código si quieres preguntar por él.';
+    furatPdfPend = null;   // v192
     show('scrGracias'); try { $('gTitulo').setAttribute('tabindex', '-1'); $('gTitulo').focus(); } catch (e) {}
     return;
   }
   actual = Object.assign({ id, version: r.version || 1 }, doc);
+  if (furatPdfPend && clase === AT && r.enCola) {   // v190: sin señal el PDF no viaja en la cola: se avisa para adjuntarlo después
+    furatPdfPend = null;
+    await Dialogo.avisar('El accidente quedó guardado con los datos del FURAT, pero el PDF no se puede adjuntar sin señal. Cuando vuelva la conexión, ábrelo y usa «Subir el FURAT (PDF)».');
+  }
+  if (furatPdfPend && clase === AT && !r.enCola) {   // v181: el accidente se registró desde el FURAT
+    const fp = furatPdfPend; furatPdfPend = null;
+    if (await adjuntarFurat(id, fp.f)) UI.toast('✓ Accidente registrado con su FURAT adjunto. Sigue con la investigación.');
+  }
   pintarDetalle();
   show('scrDetalle');
 });
@@ -404,7 +572,9 @@ function pintarDetalle(){
         '<div class="field"><label for="mtRad">N.º de radicado</label><input type="text" id="mtRad" value="' + esc((d.mintrabajo || {}).radicado || '') + '"></div></div>' +
         '<div class="grid2"><div class="field"><label for="raFecha">Investigación enviada a la ARL el</label><input type="date" id="raFecha" value="' + esc((d.remisionArl || {}).fecha || '') + '"><div class="ayuda">15 días después de terminarla.</div></div>' +
         '<div class="field"><label for="raRad">N.º de radicado</label><input type="text" id="raRad" value="' + esc((d.remisionArl || {}).radicado || '') + '"></div></div>' : '') +
-      '<button type="button" class="btn" id="btnFurat">Guardar</button>';
+      '<div class="fila-btn"><button type="button" class="btn" id="btnFurat">Guardar</button><button type="button" class="btn ghost" id="btnSubirFurat">📄 Subir el FURAT (PDF)</button></div>' +
+      '<p class="ayuda">Al subir el PDF se leen el radicado, la fecha y los datos del lesionado, y el PDF queda adjunto a este accidente.</p>';
+    $('btnSubirFurat').addEventListener('click', ()=> abrirFurat('detalle'));
     $('btnFurat').addEventListener('click', async ()=>{
       const fecha = $('fFecha').value, hoyS = UI.hoy(), ev = String(d.fecha || '').slice(0, 10);
       // v148: las fechas de radicado van entre el día del evento y hoy, con su número; la remisión, después de terminar la investigación.
@@ -417,9 +587,13 @@ function pintarDetalle(){
       let carg = +$('fCargados').value || 0; if (mortal && !carg) carg = 6000;
       const campos = { furat: { radicado: !!fecha, fecha, numero: $('fNumero').value.trim() }, diasIncapacidad: +$('fDias').value || 0, diasCargados: carg, grave, mortal };
       if ($('mtFecha')) { campos.mintrabajo = { fecha: $('mtFecha').value, radicado: $('mtRad').value.trim() }; campos.remisionArl = { fecha: $('raFecha').value, radicado: $('raRad').value.trim() }; }
+      // v190: si cambian los días de incapacidad, el costo guardado se recalcula (antes quedaba con los días viejos)
+      if (d.costo && campos.diasIncapacidad !== (Number(d.diasIncapacidad) || 0)) { const x = calcularCosto(d.costo, campos.diasIncapacidad); campos.costo = Object.assign({},
+          d.costo, { total: Math.round(x.perdida), costo: Math.round(x.costo) }); }
       await parche(campos, '✓ Guardado');
     });
   } else $('dFurat').hidden = true;
+  pintarCosto(d);
   // Investigación
   if (d.clase === AT || d.clase === 'Incidente' || d.investigacion) {
     const inv = d.investigacion || {};
@@ -452,7 +626,7 @@ async function parche(campos, ok){
   $('msgDet').textContent = 'Guardando…';
   const r = await SGSST.enviar({ action:'parche', tipo:'reporte', id: actual.id, campos });
   if (!r.ok) { $('msgDet').textContent = Errores.texto('guardó', r); return false; }
-  Object.assign(actual, campos);
+  Object.assign(actual, campos); if (histDocs) delete histDocs[actual.id];   // v190: el historial vuelve a leer este registro
   const i = filas.findIndex((x)=> x.id === actual.id);
   if (i !== -1 && r.resumen) { filas[i].resumen = r.resumen; filas[i].estado = r.estado || filas[i].estado; }
   else if (i !== -1) { Object.assign(filas[i].resumen, campos); if (campos.estado) filas[i].estado = campos.estado; }
@@ -481,7 +655,8 @@ $('btnCerrarRep').addEventListener('click', async ()=>{
     if (actual.clase === AT && !(actual.furat || {}).fecha) f.push('el FURAT radicado ante la ARL');
     if (inv.estado !== 'CERRADA') f.push('terminar la investigación');
     if (!acciones.length) f.push('al menos una acción en el plan de acción');
-    const vencidas = acciones.filter((a)=> a.estado !== 'CERRADA' && a.fechaCompromiso && a.fechaCompromiso < UI.hoy()).length;
+    const fc = (a)=> (a.resumen || {}).fechaCompromiso || a.fechaCompromiso || '';   // v190: la fecha está en el resumen (antes nunca bloqueaba)
+    const vencidas = acciones.filter((a)=> a.estado !== 'CERRADA' && fc(a) && fc(a) < UI.hoy()).length;
     if (vencidas) f.push('cerrar o reprogramar ' + vencidas + ' acción(es) vencida(s)');
     if (f.length) { await Dialogo.avisar('Para cerrar este ' + (actual.clase === AT ? 'accidente' : 'incidente') + ' falta: ' + f.join(', ') + '.'); return; }
   }
@@ -524,8 +699,67 @@ function abrirInvestigacion(){
   $('msgInv').textContent = '';
   pintarPorques();
   $('iFurPersona').innerHTML = '<div class="empty">Cargando datos…</div>';
-  Habilitacion.cargar().catch(()=> null).then(()=> { if (document.getElementById('scrInv').classList.contains('active')) pintarFurat(); });
+  Habilitacion.cargar().catch(()=> null).then(()=> { if (document.getElementById('scrInv').classList.contains('active')) { pintarFurat(); verificacionPrevia(); } });
   show('scrInv');
+}
+
+/* v182 · Cruce al investigar: con la cédula del lesionado y la fecha del accidente, el portal revisa solo
+   si estaba en Personal habilitado, su concepto médico, la inducción, los cursos del trabajo que hacía
+   (alturas, confinados, eléctrico…), la seguridad social y el último EPP entregado. Lo que encuentra se
+   pasa al análisis con un botón. Es lo que pide la ARL y antes se buscaba a mano. */
+async function verificacionPrevia(){
+  const caja = $('iPrevio'); if (!caja || !actual) return;
+  const l = actual.lesionado || {}, ced = Habilitacion.clave(l.cedula), fa = String(actual.fecha || '').slice(0, 10) || UI.hoy();
+  if (actual.clase !== AT) { $('iPrevioCard').hidden = true; return; }
+  $('iPrevioCard').hidden = false;
+  if (!ced) { caja.innerHTML = '<div class="empty">Falta la cédula del lesionado en el reporte: escríbela y vuelve a abrir la investigación.</div>'; return; }
+  const t = (Habilitacion._mapa || {})[ced], cfg = Habilitacion.config(), filas = [];
+  const fila = (ok, tit, det)=> filas.push({ ok, tit, det });
+  const texto = UI.norm([actual.descripcion, l.mecanismo, l.agente, actual.lugar].join(' '));
+  const ctx = [['alturas', /altura|andamio|escalera|techo|cubierta|arnes|caida de (nivel|altura)/],
+    ['confinados', /confinad|tanque|pozo|alcantarill/], ['electrico', /electric|tablero|descarga|corto/],
+    ['caliente', /soldad|oxicorte|esmeril|pulidora|chispa|caliente/], ['izajes', /izaje|grua|montacarga|diferencial|carga suspendida/]].filter(([, re])=> re.test(texto)).map(([k])=> k);
+  if (!t) fila(false, 'Personal habilitado', 'No estaba registrado en Personal habilitado.');
+  else {
+    fila(t.activo !== false, 'Personal habilitado', t.activo === false ? 'Estaba marcado como inactivo.' : 'Registrado' + (t.cargo ? ' como ' + t.cargo : '') + '.');
+    Habilitacion.exigidos(ctx).forEach((k)=> {
+      const def = cfg.requisitos[k] || { nombre: k }, r = (t.req || {})[k];
+      if (!r || (!r.fecha && !r.vence)) { fila(false, def.nombre, 'Sin registro.'); return; }
+      const ini = String(r.fecha || '').slice(0, 10), vence = String(r.vence || (ini && def.meses ? Festivos.sumarDias(Festivos.sumarMeses(ini, def.meses), -1) : '')).slice(0, 10);
+      if (ini && ini > fa) { fila(false, def.nombre, 'Lo obtuvo DESPUÉS del accidente (' + UI.corta(ini) + ').'); return; }
+      if (vence && vence < fa) { fila(false, def.nombre, 'Estaba vencido desde el ' + UI.corta(vence) + '.'); return; }
+      if (def.apto && /no apto|aplazado/i.test(r.apto || '')) { fila(false, def.nombre, 'Concepto: ' + r.apto + '.'); return; }
+      fila(true, def.nombre, 'Vigente' + (ini ? ' desde el ' + UI.corta(ini) : '') + (vence ? ' hasta el ' + UI.corta(vence) : '') +
+        (def.apto && /restricci/i.test(r.apto || '') ? ' · apto con restricciones (revisa su ficha)' : '') + '.');
+    });
+    const rm = t.restr;
+    const para = (rm && Array.isArray(rm.para)) ? rm.para : [];   // v190: sin «para» no se cae
+    const afecta = rm && ctx.some((c)=> para.indexOf(c) !== -1 || para.indexOf('todo') !== -1);
+    if (rm && para.length && (!rm.hasta || rm.hasta >= fa)) fila(afecta ? false : null, 'Restricción médica', 'Tenía restricción para: ' + para.join(', ') +
+      (rm.hasta ? ' (hasta el ' + UI.corta(rm.hasta) + ')' : '') + '.');
+  }
+  caja.innerHTML = '<div class="empty">Revisando el EPP entregado…</div>';
+  let ent = [];
+  try { const r = await SGSST.listar('entrega', { sinPedir: true });
+    ent = (r.rows || []).filter((x)=> Habilitacion.clave(x.resumen.cedula) === ced && String(x.resumen.fecha || '').slice(0, 10) <= fa)
+      .sort((a, b)=> String(b.resumen.fecha).localeCompare(String(a.resumen.fecha))); } catch (e) {}
+  if (ent.length) { const u = ent[0].resumen, dias = Math.round((Date.parse(fa) - Date.parse(String(u.fecha).slice(0, 10))) / 864e5);
+    fila(dias <= 365 ? true : null, 'EPP entregado', 'Última entrega el ' + UI.corta(u.fecha) + ' (hace ' + dias + ' días)' + (u.elementosTexto ? ': ' +
+      String(u.elementosTexto).slice(0, 220) : '') + '.'); }
+  else fila(false, 'EPP entregado', 'No hay entregas de EPP registradas antes del accidente.');
+  const mal = filas.filter((f)=> f.ok === false);
+  caja.innerHTML = (mal.length ? '<div class="aviso mal">' + mal.length +
+    ' cosa(s) no estaban en regla. Tenlas en cuenta en las causas.</div>' : '<div class="aviso ok">Todo lo que el portal puede revisar estaba en regla.</div>') +
+    filas.map((f)=> '<div class="item ' + (f.ok === true ? 'ok' : f.ok === false ? 'mal' : 'pronto') + '" style="cursor:default;"><div class="fila"><div><div class="t">' + esc(f.tit) +
+      '</div><div class="m">' + esc(f.det) + '</div></div><span class="chip ' + (f.ok === true ? 'ok' : f.ok === false ? 'mal' : 'pronto') + '">' +
+        (f.ok === true ? 'En regla' : f.ok === false ? 'No' : 'Revisar') + '</span></div></div>').join('') +
+    (ctx.length ? '<p class="ayuda">Trabajo detectado en la descripción: ' + esc(ctx.join(', ')) + '.</p>' : '') +
+    '<button type="button" class="btn ghost u-mt8" id="iPrevioPasar">Pasar esto al análisis</button>';
+  $('iPrevioPasar').addEventListener('click', ()=> {
+    const txt = 'Verificación a la fecha del accidente (' + UI.corta(fa) + '):\n' + filas.map((f)=> '- ' + f.tit + ': ' + (f.ok === true ? 'en regla' : f.ok === false ? 'NO' : 'revisar') +
+      '. ' + f.det).join('\n');
+    const a = $('iAnalisis'); if (a.value.indexOf('Verificación a la fecha del accidente') === -1) a.value = (a.value ? a.value.trim() + '\n\n' : '') + txt;
+    a.dispatchEvent(new Event('input', { bubbles: true })); UI.toast('✓ Pasado al análisis.'); a.scrollIntoView({ behavior: 'smooth', block: 'center' }); });
 }
 /* «Otra» causa: se agrega al grupo ya marcada. */
 document.addEventListener('click', (e)=> {
@@ -712,6 +946,9 @@ function pintarMedidas(){
    Se precargan del reporte, de Personal habilitado y del perfil de la empresa; se guardan en investigacion.furat. */
 const FUR_OP = {
   vinculacion: ['Planta', 'Misión', 'Cooperado', 'Estudiante o aprendiz', 'Independiente'], tipoId: ['CC', 'CE', 'NU', 'TI', 'PEP', 'PA'], sexo: ['M', 'F'], zona: ['Urbana', 'Rural'],
+    evento: ['Laboral', 'Ambiental'], ambiental: ['(1) Derrame de un residuo (sólido, líquido o gaseoso)', '(2) Incendio', '(3) Contaminación de fuentes hídricas', '(4) Emisión de gases', '(5) Mezcla de residuos peligrosos', '(6) Explosión de gases',
+    '(7) Condiciones inseguras de almacenamiento de sustancias químicas o residuos', '(8) Rotura de luminarias', '(9) Fuga de gases contaminantes', '(10) Inundación'],
+    escolaridad: ['Primaria', 'Bachiller', 'Técnico', 'Tecnólogo', 'Profesional', 'Posgrado', 'Ninguna'],
   jornadaHab: ['Diurna', 'Nocturna', 'Mixta', 'Turnos'], jornada: ['Normal', 'Extra'], siNo: ['Sí', 'No'], noSi: ['No', 'Sí'],
   tipoAcc: ['Propios del trabajo', 'Violencia', 'Tránsito', 'Deportivo', 'Recreativo', 'Ambiental'], dentro: ['Dentro de la empresa', 'Fuera de la empresa'],
   sitio: ['(1) Almacenes o depósitos', '(2) Áreas de producción', '(3) Áreas recreativas o deportivas', '(4) Corredores o pasillos', '(5) Escaleras', '(6) Parqueaderos o áreas de circulación vehicular', '(7) Oficinas', '(8) Otras áreas comunes', '(9) Otro'],
@@ -720,13 +957,14 @@ const FUR_OP = {
   agente: ['(1) Máquinas y/o equipos', '(2) Medios de transporte', '(3) Aparatos', '(3.36) Herramientas, implementos o utensilios', '(4) Materiales o sustancias', '(4.4) Radiaciones', '(5) Ambiente de trabajo', '(6) Otros agentes no clasificados', '(6.61) Animales', '(7) Agentes no clasificados por falta de datos'],
   mecanismo: ['(1) Caída de personas', '(2) Caída de objetos', '(3) Pisadas, choques o golpes', '(4) Atrapamientos', '(5) Sobreesfuerzo, esfuerzo excesivo o falso movimiento', '(6) Exposición o contacto con temperatura extrema', '(7) Exposición o contacto con la electricidad', '(8) Exposición o contacto con sustancias nocivas, radiaciones o salpicaduras', '(9) Otro']
 };
-const FUR_PERSONA = [['vinculacion', 'Tipo de vinculación', 'sel', 'vinculacion'], ['apellido1', 'Primer apellido'], ['apellido2', 'Segundo apellido'], ['nombre1', 'Primer nombre'], ['nombre2', 'Segundo nombre'],
+const FUR_PERSONA = [['evento', 'Evento ocurrido', 'sel', 'evento'], ['ambiental', 'Si es ambiental: qué pasó (uno o varios)', 'multi', 'ambiental'], ['vinculacion', 'Tipo de vinculación', 'sel', 'vinculacion'], ['apellido1', 'Primer apellido'], ['apellido2', 'Segundo apellido'], ['nombre1', 'Primer nombre'], ['nombre2', 'Segundo nombre'],
   ['tipoId', 'Tipo de identificación', 'sel', 'tipoId'], ['numId', 'Número de identificación'], ['nacimiento', 'Fecha de nacimiento', 'date'], ['sexo', 'Sexo', 'sel', 'sexo'],
-  ['direccion', 'Dirección de residencia'], ['telefono', 'Teléfono'], ['depto', 'Departamento'], ['municipio', 'Municipio'], ['zona', 'Zona', 'sel', 'zona'], ['cargo', 'Cargo'],
-  ['ocupacion', 'Ocupación habitual'], ['tiempoOcup', 'Tiempo en la ocupación habitual (ej. 9 meses)'], ['ingreso', 'Fecha de ingreso a la empresa', 'date'], ['salario', 'Salario u honorarios mensuales', 'num'], ['jornadaHab', 'Jornada de trabajo habitual', 'sel', 'jornadaHab']];
+    ['escolaridad', 'Escolaridad', 'sel', 'escolaridad'],
+  ['direccion', 'Dirección de residencia'], ['telefono', 'Teléfono'], ['fax', 'Fax (si tiene)'], ['depto', 'Departamento'], ['municipio', 'Municipio'], ['zona', 'Zona', 'sel', 'zona'], ['cargo', 'Cargo'],
+  ['ocupacion', 'Ocupación habitual'], ['codOcup', 'Código de la ocupación habitual'], ['tiempoOcup', 'Tiempo en la ocupación habitual (ej. 9 meses)'], ['ingreso', 'Fecha de ingreso a la empresa', 'date'], ['salario', 'Salario u honorarios mensuales', 'num'], ['jornadaHab', 'Jornada de trabajo habitual', 'sel', 'jornadaHab']];
 const FUR_ACC = [['fecha', 'Fecha del accidente', 'date'], ['hora', 'Hora del accidente', 'time'], ['dia', 'Día de la semana'], ['jornada', 'Jornada en que sucede', 'sel', 'jornada'], ['laborHabitual', '¿Realizaba su labor habitual?', 'sel', 'siNo'],
   ['laborCual', '¿Cuál? (solo si no era la habitual)'], ['tiempoPrevio', 'Tiempo laborado previo al evento (hh:mm)', 'time'], ['tipoAcc', 'Tipo de accidente', 'sel', 'tipoAcc'], ['muerte', '¿Causó la muerte?', 'sel', 'noSi'], ['fechaMuerte', 'Fecha de la muerte', 'date'],
-  ['deptoAcc', 'Departamento del accidente'], ['municipioAcc', 'Municipio del accidente'], ['zonaAcc', 'Zona del accidente', 'sel', 'zona'], ['dentro', 'Lugar donde ocurrió', 'sel', 'dentro'], ['sitio', 'Sitio', 'sel', 'sitio'], ['sitioOtro', 'Otro sitio (especifique)'],
+  ['deptoAcc', 'Departamento del accidente'], ['municipioAcc', 'Municipio del accidente'], ['zonaAcc', 'Zona del accidente', 'sel', 'zona'], ['dentro', 'Lugar donde ocurrió', 'sel', 'dentro'], ['sitio', 'Sitio', 'sel', 'sitio'], ['sitioOtro', 'Sitio específico (dónde exactamente)'],
   ['lesion', 'Tipo de lesión (una o varias)', 'multi', 'lesion'], ['lesionOtra', 'Otra lesión (especifique)'], ['parte', 'Parte del cuerpo afectada (una o varias)', 'multi', 'parte'], ['agente', 'Agente del accidente (con qué se lesionó)', 'sel', 'agente'], ['mecanismo', 'Mecanismo o forma del accidente', 'sel', 'mecanismo'], ['mecanismoOtro', 'Otro mecanismo (especifique)']];
 const FUR_RESP = [['respNombre', 'Apellidos y nombres'], ['respTipoId', 'Tipo de identificación', 'sel', 'tipoId'], ['respNum', 'Número'], ['respCargo', 'Cargo'], ['respFecha', 'Fecha de diligenciamiento', 'date']];
 const DIAS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
@@ -759,6 +997,11 @@ function pintarFurat(){
   $('iFurResp').innerHTML = FUR_RESP.map((c)=> campoFur(c, f[c[0]])).join('');
   $('iTestigos').innerHTML = ''; (f.testigos || []).forEach(agregarTestigo); contarTestigos();
   $('iLicExp').value = inv.licExpedida || ''; $('iRepLegal').value = inv.repLegal || (UI.perfilInstalacion() || {}).representante || '';
+  // v185: firmas del responsable del informe, del profesional en SST y del representante legal (como el formato SSTA-F-008)
+  $('iProfNom').value = inv.profNombre || ''; $('iProfCed').value = inv.profCedula || ''; $('iRepCed').value = inv.repCedula || '';
+  $('padRespCaja').innerHTML = '<label class="u-mt8">Firma del responsable del informe</label>' + UI.padHTML('padResp'); UI.activarPad('padResp', f.respFirma);
+  $('padProfCaja').innerHTML = '<label>Firma del profesional en SST</label>' + UI.padHTML('padProf'); UI.activarPad('padProf', inv.profFirma);
+  $('padRepCaja').innerHTML = '<label>Firma del representante legal</label>' + UI.padHTML('padRep'); UI.activarPad('padRep', inv.repFirma);
   const fe = $('fu_fecha'); if (fe) fe.addEventListener('change', ()=> { if (fe.value) $('fu_dia').value = DIAS[new Date(fe.value + 'T12:00:00').getDay()]; });
 }
 function agregarTestigo(t){
@@ -766,8 +1009,9 @@ function agregarTestigo(t){
   d.innerHTML = '<div class="fur-grid"><div class="field"><label>Apellidos y nombres</label><input type="text" class="tNom" value="' + esc(t.nombre || '') + '"></div>' +
     '<div class="field"><label>Documento</label><input type="text" class="tDoc" inputmode="numeric" placeholder="Cédula" value="' + esc(t.doc || '') + '"></div>' +
     '<div class="field"><label>Cargo</label><input type="text" class="tCargo" value="' + esc(t.cargo || '') + '"></div>' +
-    '<div class="field ancho"><label>Declaración</label><textarea class="tDecl" rows="2" maxlength="1500">' + esc(t.declaracion || '') + '</textarea></div></div><button type="button" class="btn-mini" data-quitar-testigo>Quitar</button>';
-  $('iTestigos').appendChild(d); contarTestigos();
+    '<div class="field ancho"><label>Declaración</label><textarea class="tDecl" rows="2" maxlength="1500">' + esc(t.declaracion || '') + '</textarea></div></div>' + UI.padHTML('padTes' +
+      (++padsTestigo)) + '<button type="button" class="btn-mini" data-quitar-testigo>Quitar</button>';
+  d.dataset.pad = 'padTes' + padsTestigo; $('iTestigos').appendChild(d); UI.activarPad(d.dataset.pad, t.firma); contarTestigos();
 }
 const contarTestigos = ()=> { $('nTestigos').textContent = $('iTestigos').children.length || ''; };
 $('btnMasTestigo').addEventListener('click', ()=> agregarTestigo({}));
@@ -776,8 +1020,16 @@ function leerFurat(){
   if (!$('iFuratCard').querySelector('[data-fur]')) return (actual.investigacion || {}).furat || null;   // aún no se pintó: no se borra lo guardado
   const f = {};
   $('iFuratCard').querySelectorAll('[data-fur]').forEach((x)=> { f[x.dataset.fur] = x.dataset.multi != null ? [...x.querySelectorAll('input:checked')].map((c)=> c.value) : x.value.trim(); });
-  f.testigos = [...$('iTestigos').querySelectorAll('.testigo')].map((d)=> ({ nombre: d.querySelector('.tNom').value.trim(), doc: d.querySelector('.tDoc').value.trim(), cargo: d.querySelector('.tCargo').value.trim(), declaracion: d.querySelector('.tDecl').value.trim() })).filter((x)=> x.nombre);
+  f.respFirma = UI.firma('padResp') || ((actual.investigacion || {}).furat || {}).respFirma || null;   // v190: antes no se guardaba
+  f.testigos = [...$('iTestigos').querySelectorAll('.testigo')].map((d)=> ({ nombre: d.querySelector('.tNom').value.trim(), firma: UI.firma(d.dataset.pad) || null, doc: d.querySelector('.tDoc').value.trim(), cargo: d.querySelector('.tCargo').value.trim(), declaracion: d.querySelector('.tDecl').value.trim() })).filter((x)=> x.nombre);
   return f;
+}
+/* v185: representante legal y profesional en SST con su firma (como el formato SSTA-F-008). */
+function firmasCierre(inv, td){
+  const eq = inv.equipo || [], prof = inv.profNombre ? { nombre: inv.profNombre, cedula: inv.profCedula, firma: inv.profFirma } : (eq.find((x)=> /profesional|licencia/i.test(x.rol || '')) || eq.find((x)=> /\bsst\b|ssta/i.test(x.rol || '') && !/copasst/i.test(x.rol || '')) || {});
+  return '<table><tr>' + td('Representante legal', esc(inv.repLegal || '') + (inv.repCedula ? '<br>C.C. ' + esc(inv.repCedula) : '') + '<br>' + UI.firmaHoja(inv.repFirma)) +
+    td('Profesional en seguridad y salud en el trabajo', esc(prof.nombre || '') + (prof.cedula ? '<br>C.C. ' + esc(prof.cedula) : '') + '<br>Licencia N.º ' + esc(inv.licencia || '—') +
+      (inv.licExpedida ? ' · expedida por ' + esc(inv.licExpedida) : '') + '<br>' + UI.firmaHoja(prof.firma)) + '</tr></table>';
 }
 /* Formato de investigación (Res. 1401 de 2007) con las secciones del FURAT, en el orden del formato de la empresa. */
 function formatoInvestigacion(){
@@ -788,27 +1040,35 @@ function formatoInvestigacion(){
   const sec = (t, cuerpo)=> UI.seccion(t, cuerpo);
   const nomPers = [f.apellido1, f.apellido2, f.nombre1, f.nombre2].filter(Boolean).join(' ');
   let h = UI.cabecera('SG-INV-AT', 'INVESTIGACIÓN DE ACCIDENTES DE TRABAJO', 'Res. 1401 de 2007 · ' + d.id + (inv.estado === 'CERRADA' ? ' · terminada el ' + UI.corta(inv.fecha) : ' · en curso'));
-  h += sec('0. Evento ocurrido', '<table><tr>' + td('Evento', '☒ Laboral &nbsp; ☐ Ambiental', 2) + '</tr></table>');
+  const amb = f.evento === 'Ambiental';
+  h += sec('0. Evento ocurrido', '<table><tr>' + td('Evento', amb ? '☐ Laboral &nbsp; ☒ Ambiental' : '☒ Laboral &nbsp; ☐ Ambiental', 4) + '</tr>' + (amb ? '<tr>' +
+    td('Ambiental', marcas('ambiental', f.ambiental), 4) + '</tr>' : '') + '</table>');
   h += sec('I. Información de la persona que se accidentó', '<table><tr>' + td('Tipo de vinculación', marcas('vinculacion', f.vinculacion), 4) + '</tr>' +
     '<tr>' + td('Primer apellido', esc(f.apellido1)) + td('Segundo apellido', esc(f.apellido2)) + td('Primer nombre', esc(f.nombre1)) + td('Segundo nombre', esc(f.nombre2)) + '</tr>' +
     '<tr>' + td('Tipo de identificación', marcas('tipoId', f.tipoId)) + td('Número', esc(f.numId)) + td('Fecha de nacimiento', esc(f.nacimiento ? UI.corta(f.nacimiento) : '')) + td('Sexo', marcas('sexo', f.sexo)) + '</tr>' +
-    '<tr>' + td('Dirección', esc(f.direccion), 2) + td('Teléfono', esc(f.telefono)) + td('Zona', marcas('zona', f.zona)) + '</tr>' +
+    '<tr>' + td('Dirección', esc(f.direccion), 2) + td('Teléfono', esc(f.telefono)) + td('Fax', esc(f.fax)) + '</tr>' +
+    '<tr>' + td('Escolaridad', esc(f.escolaridad), 2) + td('Zona', marcas('zona', f.zona), 2) + '</tr>' +
     '<tr>' + td('Departamento', esc(f.depto)) + td('Municipio', esc(f.municipio)) + td('Cargo', esc(f.cargo), 2) + '</tr>' +
-    '<tr>' + td('Ocupación habitual', esc(f.ocupacion), 2) + td('Tiempo en la ocupación habitual', esc(f.tiempoOcup), 2) + '</tr>' +
+    '<tr>' + td('Ocupación habitual', esc(f.ocupacion)) + td('Código de la ocupación', esc(f.codOcup)) + td('Tiempo en la ocupación habitual al momento del accidente', esc(f.tiempoOcup), 2) +
+      '</tr>' +
     '<tr>' + td('Fecha de ingreso a la empresa', esc(f.ingreso ? UI.corta(f.ingreso) : '')) + td('Salario u honorarios (mensual)', f.salario ? '$' + esc(Number(f.salario).toLocaleString('es-CO')) : '') + td('Jornada de trabajo habitual', marcas('jornadaHab', f.jornadaHab), 2) + '</tr></table>');
   h += sec('II. Información sobre el accidente', '<table><tr>' + td('Fecha del accidente', esc(f.fecha ? UI.corta(f.fecha) : '')) + td('Hora (0-23)', esc(f.hora)) + td('Día de la semana', esc(f.dia), 2) + '</tr>' +
     '<tr>' + td('Jornada en que sucede', marcas('jornada', f.jornada)) + td('¿Realizaba su labor habitual?', marcas('siNo', f.laborHabitual) + (f.laborCual ? '<br>Cuál: ' + esc(f.laborCual) : ''), 2) + td('Tiempo laborado previo', esc(f.tiempoPrevio)) + '</tr>' +
     '<tr>' + td('Tipo de accidente', marcas('tipoAcc', f.tipoAcc), 4) + '</tr>' +
     '<tr>' + td('¿Causó la muerte?', marcas('noSi', f.muerte) + (f.fechaMuerte ? ' · ' + esc(UI.corta(f.fechaMuerte)) : '')) + td('Departamento del accidente', esc(f.deptoAcc)) + td('Municipio del accidente', esc(f.municipioAcc)) + td('Zona', marcas('zona', f.zonaAcc)) + '</tr>' +
     '<tr>' + td('Lugar donde ocurrió', marcas('dentro', f.dentro), 4) + '</tr>' +
-    '<tr>' + td('Sitio', marcas('sitio', f.sitio) + (f.sitioOtro ? '<br>Otro: ' + esc(f.sitioOtro) : ''), 4) + '</tr>' +
+    '<tr>' + td('Sitio', marcas('sitio', f.sitio) + (f.sitioOtro ? '<br><b>Sitio específico:</b> ' + esc(f.sitioOtro) : ''), 4) + '</tr>' +
     '<tr>' + td('Tipo de lesión', marcas('lesion', f.lesion) + (f.lesionOtra ? '<br>Otro: ' + esc(f.lesionOtra) : ''), 4) + '</tr>' +
     '<tr>' + td('Parte del cuerpo aparentemente afectada', marcas('parte', f.parte), 4) + '</tr>' +
     '<tr>' + td('Agente del accidente (con qué se lesionó)', marcas('agente', f.agente), 2) + td('Mecanismo o forma del accidente', marcas('mecanismo', f.mecanismo) + (f.mecanismoOtro ? '<br>Otro: ' + esc(f.mecanismoOtro) : ''), 2) + '</tr></table>');
   const tes = f.testigos || [];
   h += sec('III. Descripción del accidente', UI.textoLargo(inv.hechos || d.descripcion || '') +
-    '<table><tr>' + td('¿Hubo personas que presenciaron el accidente?', tes.length ? '☒ Sí &nbsp; ☐ No' : '☐ Sí &nbsp; ☒ No', 4) + '</tr>' + tes.map((t)=> '<tr>' + td('Apellidos y nombres', esc(t.nombre)) + td('Documento', esc(t.doc)) + td('Cargo', esc(t.cargo)) + td('Firma', '') + '</tr><tr>' + td('Declaración', esc(t.declaracion), 4) + '</tr>').join('') + '</table>');
-  h += sec('IV. Persona responsable del informe (representante o delegado)', '<table><tr>' + td('Apellidos y nombres', esc(f.respNombre), 2) + td('Documento', esc((f.respTipoId || 'CC') + ' ' + (f.respNum || ''))) + td('Cargo', esc(f.respCargo)) + '</tr><tr>' + td('Firma', '', 2) + td('Fecha de diligenciamiento', esc(f.respFecha ? UI.corta(f.respFecha) : ''), 2) + '</tr></table>');
+    '<table><tr>' + td('¿Hubo personas que presenciaron el accidente?', tes.length ? '☒ Sí &nbsp; ☐ No' : '☐ Sí &nbsp; ☒ No', 4) + '</tr>' + tes.map((t)=> '<tr>' +
+      td('Apellidos y nombres', esc(t.nombre)) + td('Documento', esc(t.doc)) + td('Cargo', esc(t.cargo)) + td('Firma', UI.firmaHoja(t.firma)) + '</tr><tr>' +
+        td('Declaración', esc(t.declaracion), 4) + '</tr>').join('') + '</table>');
+  h += sec('IV. Persona responsable del informe (representante o delegado)', '<table><tr>' + td('Apellidos y nombres', esc(f.respNombre), 2) + td('Documento', esc((f.respTipoId || 'CC') +
+    ' ' + (f.respNum || ''))) + td('Cargo', esc(f.respCargo)) + '</tr><tr>' + td('Firma', UI.firmaHoja(f.respFirma), 2) +
+      td('Fecha de diligenciamiento', esc(f.respFecha ? UI.corta(f.respFecha) : ''), 2) + '</tr></table>');
   h += sec('V. Dibujo o fotos', (d.fotos || []).length ? UI.fotosHoja(d.fotos) : UI.textoLargo('Ver anexos.'));
   const pqs = inv.porques || [];
   h += sec('VI. Análisis de causa raíz (5 porqués)', (pqs.length ? '<table>' + (inv.problema ? '<tr><td class="l" style="width:22%">Qué pasó</td><td>' + esc(inv.problema) + '</td></tr>' : '') + pqs.map((t, i)=> '<tr><td class="l" style="width:22%">' + (i + 1) + '. ' + esc(preguntaPorque(inv.problema, pqs, i)) + '</td><td>' + esc(t) + '</td></tr>').join('') + '</table>' : '') +
@@ -818,8 +1078,10 @@ function formatoInvestigacion(){
     '<tr><td>' + lst(c.personales) + '</td><td>' + lst(c.trabajo) + '</td><td>' + lst(c.condiciones) + '</td><td>' + lst(c.actos) + '</td></tr></table>' + (inv.conclusiones ? UI.tablaDatos([['Conclusiones', inv.conclusiones]]) : ''));
   h += sec('VIII. Soluciones: cómo prevenir que ocurran pérdidas', acciones.length ? '<table><tr><th style="width:8%">Causa N.º</th><th>Solución o recomendación</th><th>Responsable</th><th>Fecha acordada para cierre</th></tr>' + acciones.map((a, i)=> '<tr><td>' + (i + 1) + '</td><td>' + esc(a.resumen.accion || a.resumen.hallazgo || '') + '</td><td>' + esc(a.resumen.responsable || '') + '</td><td>' + esc(UI.corta(a.resumen.fechaCompromiso || '')) + '</td></tr>').join('') + '</table>' : UI.textoLargo('Sin acciones registradas todavía.'));
   const ciudad = f.municipioAcc || f.municipio || '', fe = inv.fecha || UI.hoy();
-  h += sec('IX. Participantes de la investigación', '<table><tr><th>Nombre</th><th>Cargo / rol</th><th>Ciudad</th><th>Fecha</th><th>Firma y documento</th></tr>' + (inv.equipo || []).map((x)=> '<tr><td>' + esc(x.nombre) + '</td><td>' + esc(x.rol) + '</td><td>' + esc(ciudad) + '</td><td>' + esc(UI.corta(fe)) + '</td><td>' + UI.firmaHoja(x.firma) + (x.cedula ? '<br>CC ' + esc(x.cedula) : '') + '</td></tr>').join('') + '</table>' +
-    '<table><tr>' + td('Representante legal', esc(inv.repLegal || '') + '<br><br>Firma y documento:') + td('Profesional en SST', esc(((inv.equipo || []).find((x)=> /licencia|profesional|sst/i.test(x.rol || '')) || {}).nombre || '') + '<br>Licencia N.º ' + esc(inv.licencia || '') + (inv.licExpedida ? ' · expedida por ' + esc(inv.licExpedida) : '') + '<br>Firma y documento:') + '</tr></table>');
+  h += sec('IX. Participantes de la investigación', '<table><tr><th>Nombre / documento</th><th>Cargo / rol</th><th>Ciudad</th><th>Fecha</th><th>Hora</th><th>Firma</th></tr>' +
+    (inv.equipo || []).map((x)=> '<tr><td>' + esc(x.nombre) + (x.cedula ? '<br>C.C. ' + esc(x.cedula) : '') + '</td><td>' + esc(x.rol) + '</td><td>' + esc(x.ciudad || ciudad) + '</td><td>' +
+      esc(UI.corta(fe)) + '</td><td>' + esc(x.hora || '') + '</td><td>' + UI.firmaHoja(x.firma) + '</td></tr>').join('') + '</table>' +
+    firmasCierre(inv, td));
   const sinFirmas = inv.estado !== 'CERRADA' || !(inv.equipo || []).length || (inv.equipo || []).some((x)=> !x.firma);
   UI.imprimir([h], false, { registro: { id: d.id, version: d.version, actualizado: d.updatedAt }, borrador: sinFirmas ? 'BORRADOR — investigación sin terminar o sin las firmas del equipo' : '' });
 }
@@ -843,7 +1105,9 @@ function agregarIntegrante(p){
   d.className = 'equipo-inv'; d.dataset.n = n;
   d.innerHTML = '<div class="rol"><input type="text" class="rolTxt" value="' + esc(p.rol || '') + '" placeholder="Rol en la investigación" style="border:0;background:transparent;font-weight:700;font-size:var(--fs-etiqueta);text-transform:uppercase;color:var(--muted);width:100%;padding:0;"></div>' +
     '<div class="field"><input type="text" class="nom" placeholder="Nombre (escribe para buscar)" value="' + esc(p.nombre || '') + '"></div>' +
-    '<div class="field"><input type="text" class="ced" placeholder="Cédula" inputmode="numeric" value="' + esc(p.cedula || '') + '"></div>' + UI.padHTML('padInv' + n);
+    '<div class="field"><input type="text" class="ced" placeholder="Cédula" inputmode="numeric" value="' + esc(p.cedula || '') + '"></div>' +
+    '<div class="grid2"><div class="field"><input type="text" class="ciu" placeholder="Ciudad" value="' + esc(p.ciudad || '') +
+      '"></div><div class="field"><input type="time" class="hor" aria-label="Hora" value="' + esc(p.hora || '') + '"></div></div>' + UI.padHTML('padInv' + n);
   $('iEquipo').appendChild(d);
   UI.activarPad('padInv' + n, p.firma);
   UI.autocompletar(d.querySelector('.nom'), (x)=>{ d.querySelector('.nom').value = x.nombre; d.querySelector('.ced').value = x.cedula || ''; });
@@ -853,10 +1117,12 @@ function leerInv(estado){
   const sel = (id)=> [...$(id).querySelectorAll('input:checked')].map((c)=> c.value);
   const prev = actual.investigacion || {};
   // v148: corregir una investigación ya cerrada no le cambia la fecha de terminación (antes quedaba «fuera de plazo»).
-  return { furat: leerFurat(), licExpedida: $('iLicExp').value.trim(), repLegal: $('iRepLegal').value.trim(), estado, fecha: estado === 'CERRADA' ? (prev.estado === 'CERRADA' && prev.fecha ? prev.fecha : UI.hoy()) : (prev.fecha || ''), licencia: ($('iLicencia') && $('iLicencia').value.trim()) || prev.licencia || '', inicio: prev.inicio || UI.hoy(), hechos: $('iHechos').value.trim(), analisis: $('iAnalisis').value.trim(), conclusiones: $('iConclusiones').value.trim(),
+  return { furat: leerFurat(), licExpedida: $('iLicExp').value.trim(), repLegal: $('iRepLegal').value.trim(), repCedula: $('iRepCed').value.trim(), repFirma: UI.firma('padRep') || prev.repFirma || null,
+    profNombre: $('iProfNom').value.trim(), profCedula: $('iProfCed').value.trim(), profFirma: UI.firma('padProf') || prev.profFirma || null, estado, fecha: estado === 'CERRADA' ? (prev.estado === 'CERRADA' && prev.fecha ? prev.fecha : UI.hoy()) : (prev.fecha || ''), licencia: ($('iLicencia') && $('iLicencia').value.trim()) || prev.licencia || '', inicio: prev.inicio || UI.hoy(), hechos: $('iHechos').value.trim(), analisis: $('iAnalisis').value.trim(), conclusiones: $('iConclusiones').value.trim(),
     problema: (capturarPorque(), pqEst.problema), porques: pqEst.resp.filter(Boolean), raizEn: pqEst.raizEn, raiz: $('iRaiz').value.trim(),
     causas: { actos: sel('cActos'), condiciones: sel('cCondiciones'), personales: sel('cPersonales'), trabajo: sel('cTrabajo') },
-    equipo: [...$('iEquipo').querySelectorAll('.equipo-inv')].map((d)=> ({ rol: d.querySelector('.rolTxt').value.trim(), nombre: d.querySelector('.nom').value.trim(), cedula: d.querySelector('.ced').value.trim(), firma: UI.firma('padInv' + d.dataset.n) || null })).filter((x)=> x.nombre) };
+    equipo: [...$('iEquipo').querySelectorAll('.equipo-inv')].map((d)=> ({ rol: d.querySelector('.rolTxt').value.trim(), nombre: d.querySelector('.nom').value.trim(), cedula: d.querySelector('.ced').value.trim(),
+      ciudad: (d.querySelector('.ciu') || {}).value || '', hora: (d.querySelector('.hor') || {}).value || '', firma: UI.firma('padInv' + d.dataset.n) || null })).filter((x)=> x.nombre) };
 }
 async function guardarInv(estado){
   const inv = leerInv(estado);
@@ -922,7 +1188,69 @@ $('btnPdfRep').addEventListener('click', ()=>{
 });
 
 /* ── Navegación ── */
+
+/* ── v181 · FURAT en PDF: registrar el accidente desde el FURAT radicado, o subirlo a un accidente ya registrado.
+   Se lee en el equipo (pdf.js); los datos llenan el reporte y el PDF queda adjunto al accidente. ── */
+let furatPdfPend = null, furatPara = 'nuevo';
+const pdfB64 = (f)=> new Promise((ok, mal)=> {
+  if (f.size > 10 * 1024 * 1024) return mal(new Error('el PDF pasa de 10 MB'));
+  const fr = new FileReader(); fr.onload = ()=> ok(String(fr.result).split(',')[1]); fr.onerror = ()=> mal(fr.error); fr.readAsDataURL(f); });
+async function leerFuratPdf(f){
+  UI.toast('Leyendo el FURAT…');
+  try { return LectorExamen.furat(await LectorExamen.textoPdf(f, { marcas: true }), LISTAS); } catch (e) { UI.toast('No pude leer ese PDF: ' + e.message, 'mal'); return null; }
+}
+// v186: lo que se leyó del PDF, a la vista, para que se note qué trajo y qué falta
+const ROT_FURAT = { numero: 'Radicado', fechaRadicado: 'Fecha de radicado', fecha: 'Fecha del accidente', hora: 'Hora', nombre: 'Accidentado',
+  cedula: 'Cédula', cargo: 'Cargo', lugar: 'Lugar', parteCuerpo: 'Parte del cuerpo', tipoLesion: 'Tipo de lesión', mecanismo: 'Mecanismo',
+  agente: 'Agente', testigos: 'Testigos', descripcion: 'Descripción' };
+function resumenFurat(c){
+  const si = Object.keys(ROT_FURAT).filter((k)=> c[k]), no = Object.keys(ROT_FURAT).filter((k)=> !c[k]);
+  return '<details class="furat-leido" open><summary>Esto encontré en el PDF (' + si.length + ' de ' +
+    Object.keys(ROT_FURAT).length + ')</summary><ul>' + si.map((k)=> '<li><b>' + ROT_FURAT[k] + ':</b> ' + esc(String(c[k]).slice(0, 140)) + '</li>').join('') +
+    '</ul>' + (no.length ? '<p class="mini">No lo encontré: ' + no.map((k)=> ROT_FURAT[k]).join(', ') + '.</p>' : '') + '</details>';
+}
+async function adjuntarFurat(id, f){
+  try { const r = await SGSST.enviar({ action: 'adjuntar', id, uid: 'adj-' + Date.now().toString(36), nombre: 'FURAT ' + id +
+    '.pdf', mime: 'application/pdf', base64: await pdfB64(f), ref: 'furat' }); return !!r.ok; } catch (e) { return false; }
+}
+function abrirFurat(para){ furatPara = para; $('fFuratPdf').click(); }
+$('btnDesdeFurat').addEventListener('click', ()=> abrirFurat('nuevo'));
+{ let cu = false; try { cu = typeof Sesion !== 'undefined' && localStorage.getItem(Sesion.KEY_MODO) === '1'; } catch (e) {}
+  if (cu && !Sesion.token()) $('btnDesdeFurat').hidden = true; }   // el FURAT lo sube SST, no quien reporta sin usuario
+$('fFuratPdf').addEventListener('change', async (e)=> {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  const r = await leerFuratPdf(f); if (!r) return;
+  const c = r.campos;
+  if (furatPara === 'detalle' && actual) {   // a un accidente ya registrado: radicado + adjunto (y lo que falte del lesionado)
+    const l = Object.assign({}, actual.lesionado || {});
+    ['nombre', 'cedula', 'cargo', 'parteCuerpo', 'tipoLesion', 'mecanismo', 'agente'].forEach((k)=> { if (!l[k] && c[k]) l[k] = c[k]; });
+    const fa = actual.furat || {};
+    const campos = { furat: { radicado: !!(c.fechaRadicado || c.numero), fecha: c.fechaRadicado || fa.fecha || '',
+      numero: c.numero || fa.numero || '' }, lesionado: l };
+    if (c.mortal) campos.mortal = campos.grave = true; else if (c.grave) campos.grave = true;
+    const ok = await parche(campos, '✓ FURAT leído');
+    const adj = await adjuntarFurat(actual.id, f);
+    UI.toast((ok ? '✓ FURAT leído' : 'No se guardaron los datos') + (adj ? ' y adjunto al accidente.' : '; no se pudo adjuntar el PDF.') + (r.avisos.length ? ' ' +
+      r.avisos.join(' ') : ''), ok && adj ? '' : 'mal');
+    pintarDetalle(); return;
+  }
+  // Nuevo accidente con los datos del FURAT: se abre el formulario lleno para revisarlo y enviarlo
+  nuevo(); ponerClase(AT);
+  const pon = (id, v)=> { if (v && $(id)) $(id).value = v; };
+  pon('nFecha', c.fecha); pon('nHora', c.hora); pon('nLugar', c.lugar); pon('nDesc', c.descripcion);
+  pon('nRelacionados', [c.nombre, c.cargo].filter(Boolean).join(' · '));
+  pon('lNombre', c.nombre); pon('lCedula', c.cedula); pon('lCargo', c.cargo); pon('lParte', c.parteCuerpo); pon('lTipo', c.tipoLesion); pon('lMecanismo', c.mecanismo); pon('lAgente', c.agente);
+  if ($('lGrave')) $('lGrave').checked = !!c.grave; if ($('lMortal')) $('lMortal').checked = !!c.mortal;
+  furatPdfPend = { f, numero: c.numero || '', fecha: c.fechaRadicado || '', testigos: String(c.testigos || '').trim() };   // v192: los testigos pasan a la investigación
+  $('msgNuevo').innerHTML = '<div class="aviso info">📄 Datos tomados del FURAT' + (c.numero ? ' (radicado ' + esc(c.numero) + ')' : '') +
+    '. Revísalos y completa lo que falte; al enviar, el PDF queda adjunto y el FURAT como radicado.' + (r.avisos.length ? '<br>' + r.avisos.map(esc).join('<br>') : '') + '</div>';
+  $('furatLeido').innerHTML = '<div class="aviso ' + (r.leidos < 3 ? 'warn' : 'info') + '">' + (r.avisos.length ? r.avisos.map(esc).join('<br>') : '📄 Datos tomados del FURAT.') +
+    resumenFurat(c) + '</div>'; $('furatLeido').hidden = false; $('furatLeido').scrollIntoView({ block: 'start' });
+});
+
 $('btnReportar').addEventListener('click', nuevo);
+// v180: entrada directa para registrar un accidente de trabajo (ya con la clase elegida)
+$('btnAccidente').addEventListener('click', ()=> { nuevo(); ponerClase(AT); });
 $('tabs').addEventListener('click', (e)=>{ const b = e.target.closest('[data-tab]'); if (!b) return; filtro = ''; ponerTab(b.dataset.tab); pintar(); });
 $('buscar').addEventListener('input', pintar);
 document.addEventListener('click', (e)=>{
@@ -931,4 +1259,10 @@ document.addEventListener('click', (e)=>{
 });
 window.addEventListener('outbox-enviado', ()=> cargar());
 // v109: ?nuevo=1&pqrs=1 (tarjeta «PQRS» del inicio) abre el formulario ya en PQRS; se puede cambiar de opción arriba.
-cargar().then(()=>{ if (/[?&]tab=investigaciones/.test(location.search)) { ponerTab('investigaciones'); pintar(); } if (/[?&]nuevo=1/.test(location.search)) { nuevo(); if (/[?&]pqrs=1/.test(location.search)) ponerClase(PQ); } else if (location.hash.length > 1) abrir(decodeURIComponent(location.hash.slice(1))); });
+cargar().then(()=>{ if (/[?&]tab=investigaciones/.test(location.search)) { ponerTab('investigaciones'); pintar(); } if (/[?&]nuevo=accidente/.test(location.search)) { nuevo(); ponerClase(AT); return; } if (/[?&]nuevo=1/.test(location.search)) { nuevo(); if (/[?&]pqrs=1/.test(location.search)) ponerClase(PQ); } else if (location.hash.length > 1) abrir(decodeURIComponent(location.hash.slice(1))); });
+
+// v189: ayuda con IA para redactar (solo aparece si el administrador la activó)
+IA.boton($('nDesc'), 'redactar');
+IA.boton($('iHechos'), 'redactar');
+IA.boton($('iAnalisis'), 'causas', { texto: () => $('iHechos').value });
+IA.boton($('iConclusiones'), 'plan', { texto: () => $('iHechos').value + '\n' + $('iAnalisis').value });

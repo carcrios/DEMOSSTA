@@ -133,6 +133,11 @@ async function fetchWithRetry(url, options, retries = 2, backoffMs = 800) {
   let lastErr;
   const esPost = options && String(options.method || '').toUpperCase() === 'POST';
   const pesado = esPost && typeof options.body === 'string' && options.body.length > 200000;
+  // v175: licencia vencida hace más de 60 días → solo lectura (salvo reportar accidentes, quejas y entrar).
+  if (esPost && typeof LicenciaModo !== 'undefined') {
+    const rech = await LicenciaModo.revisarEnvio(options.body);
+    if (rech) return new Response(JSON.stringify(rech), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }
   if (pesado) retries = 0;
   for (let attempt = 0; attempt <= retries; attempt++) {
     const ctl = typeof AbortController !== 'undefined' && !(options && options.signal) ? new AbortController() : null;
@@ -194,6 +199,7 @@ const ClavePortal = {
   _abierto: false,
   pedir(motivo) {
     if (this._abierto || typeof document === 'undefined' || !document.body) return;
+    if (document.body.hasAttribute('data-sin-clave')) return;   // v174: el auditor entra con su enlace; nunca se le pide la clave del portal
     this._abierto = true;
     const tenia = this.tiene();
     const fondo = document.createElement('div');
@@ -634,7 +640,7 @@ function formatSavedAt(iso) {
  * Requiere sw.js v2 (que no hace skipWaiting automático).
  */
 /* Versión del portal (sitio). El panel del asesor la compara con la del servidor de cada cliente. */
-const VERSION_PORTAL_WEB = 'v173';
+const VERSION_PORTAL_WEB = 'v192';
 /* v162 · Ayuda corta: en los formularios largos (instalación), un párrafo de ayuda muy largo muestra solo su
    primera frase y el resto queda tras «¿Qué es esto?». Así el primer campo no se va fuera de la pantalla. */
 const AyudaCorta = {
@@ -3160,6 +3166,54 @@ const FirmaAlterna = (function () {
   }
   return { pedir, imagen, _mapa: mapa };
 })();
+/* v174 · Subir la firma: una foto o un escaneo de la firma de la persona (papel blanco, tinta oscura).
+   Se limpia el fondo (lo claro queda blanco y el trazo en tinta) y se pone en el recuadro, como si la hubiera trazado. */
+const SubirFirma = (function () {
+  function limpiar(img) {
+    const W = 640, H = 200, c = document.createElement('canvas'); c.width = W; c.height = H;
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+    const k = Math.min((W - 20) / img.width, (H - 20) / img.height, 4), w = img.width * k, h = img.height * k;
+    x.drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
+    const d = x.getImageData(0, 0, W, H), p = d.data;
+    let tinta = 0;
+    for (let i = 0; i < p.length; i += 4) {
+      const l = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
+      if (l > 170) { p[i] = p[i + 1] = p[i + 2] = 255; } else { p[i] = 16; p[i + 1] = 33; p[i + 2] = 58; tinta++; }
+      p[i + 3] = 255;
+    }
+    x.putImageData(d, 0, 0);
+    return tinta > 60 ? c.toDataURL('image/png') : '';
+  }
+  function leerArchivo(f) {
+    return new Promise((ok, mal) => {
+      const r = new FileReader(); r.onerror = () => mal(new Error('No se pudo leer la imagen.'));
+      r.onload = () => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => mal(new Error('Ese archivo no es una imagen.')); im.src = r.result; };
+      r.readAsDataURL(f);
+    });
+  }
+  function boton(c) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'btn-firma-alt btn-subir-firma'; b.textContent = 'Subir firma (foto)';
+    b.setAttribute('aria-label', 'Subir una foto o un escaneo de la firma');
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.hidden = true;
+    b.addEventListener('click', () => inp.click());
+    inp.addEventListener('change', async () => {
+      const f = inp.files && inp.files[0]; inp.value = ''; if (!f) return;
+      if (f.size > 8 * 1024 * 1024) { Dialogo.avisar('La imagen pesa más de 8 MB. Toma la foto más de cerca o recórtala.'); return; }
+      try {
+        const u = limpiar(await leerArchivo(f));
+        if (!u) { Dialogo.avisar('No se ve la firma en esa imagen. Usa una foto de la firma en papel blanco, con buena luz y de cerca.'); return; }
+        const pad = c._pad; if (!pad) return;
+        pad.setDataUrl(u); c.dataset.firmaSubida = '1';
+        c.dispatchEvent(new Event('input', { bubbles: true })); c.dispatchEvent(new Event('change', { bubbles: true }));
+        if (typeof AutoGuardado !== 'undefined' && AutoGuardado.marcar) AutoGuardado.marcar(c);
+        if (typeof UI !== 'undefined' && UI.toast) UI.toast('✓ Firma puesta. Revísala antes de guardar.');
+      } catch (e) { Dialogo.avisar(e.message); }
+    });
+    const w = document.createElement('span'); w.className = 'subir-firma'; w.appendChild(b); w.appendChild(inp);
+    return w;
+  }
+  return { boton, limpiar };
+})();
 const Accesible = (function () {
   if (typeof document === 'undefined') return {};
   const NOMBRE_ICONO = { ayuda: 'Ayuda', actividad: 'Estado', tablero: 'Gestión', cerrar: 'Cerrar', lupa: 'Buscar', engranaje: 'Configuración', candado: 'Clave', persona: 'Mi usuario',
@@ -3259,6 +3313,7 @@ const Accesible = (function () {
       const acc = c.nextElementSibling && c.nextElementSibling.classList && c.nextElementSibling.classList.contains('sig-actions') ? c.nextElementSibling : null;
       if (acc) acc.appendChild(b); else c.insertAdjacentElement('afterend', b);
       if (typeof MiFirma !== 'undefined' && MiFirma.disponible()) { const m = MiFirma.boton(c); if (acc) acc.appendChild(m); else b.insertAdjacentElement('afterend', m); }
+      { const sf = SubirFirma.boton(c); if (acc) acc.appendChild(sf); else b.insertAdjacentElement('afterend', sf); }   // v174
     });
     // Mensajes que se anuncian
     r.querySelectorAll('.status-msg:not([aria-live]), #msgNuevo:not([aria-live])').forEach((el) => el.setAttribute('aria-live', 'polite'));
@@ -3779,27 +3834,57 @@ const GuiaFlotante = (function () {
     return (l.length ? l : GUIA_PREGUNTAS.SUGERIDAS).slice(0, 4);
   }
   const chip = (t) => '<button type="button" class="gf-chip" data-gf="' + esc(t) + '">' + esc(t) + '</button>';
+  /* v174 · Como un chat: la guía saluda y pregunta en qué ayuda; cada pregunta queda en burbujas. */
+  const burbuja = (quien, html) => {
+    const res = panel.querySelector('.gf-res'),
+      d = document.createElement('div');
+    d.className = 'gf-b ' + (quien === 'yo' ? 'gf-yo' : 'gf-guia');
+    d.innerHTML = html;
+    res.appendChild(d);
+    res.scrollTop = res.scrollHeight;
+    return d;
+  };
+  function saludar() {
+    const y = typeof Sesion !== 'undefined' && Sesion.yo && Sesion.yo(),
+      n = y && y.nombre ? ' ' + String(y.nombre).split(' ')[0] : '';
+    burbuja(
+      'guia',
+      '<div class="gf-r">¡Hola' +
+        esc(n) +
+        '! 👋 ¿En qué te ayudo? Escríbeme tu pregunta o toca una de estas:</div>' +
+        '<div class="gf-otra">' +
+        deEstaPantalla().map(chip).join('') +
+        '</div>',
+    );
+  }
   function responder(q) {
     q = String(q || '').trim();
-    const res = panel.querySelector('.gf-res');
     if (!q) return;
+    panel.querySelector('input').value = '';
+    burbuja('yo', esc(q));
     const l = GUIA_PREGUNTAS.preguntar(q),
       x = l[0];
     if (!x) GUIA_PREGUNTAS.reportar(q);
-    res.innerHTML =
-      '<div class="gf-q">' +
-      esc(q) +
-      '</div>' +
-      (x
+    burbuja(
+      'guia',
+      x
         ? '<b>' +
-          esc(x.t) +
-          '</b><div class="gf-r">' +
-          esc(x.r) +
-          '</div>' +
-          (x.a || []).map(([t, h]) => '<a class="btn-mini" href="' + esc(h) + '">' + esc(t) + ' →</a>').join(' ') +
-          (l.length > 1 ? '<div class="gf-otra">También: ' + l.slice(1).map((y) => chip(y.t)).join('') + '</div>' : '')
-        : '<div class="gf-r">No tengo esa respuesta todavía. Ya quedó anotada para agregarla. Prueba con otras palabras o mira el <a href="ayuda.html">manual</a>.</div>');
-    res.scrollTop = 0;
+            esc(x.t) +
+            '</b><div class="gf-r">' +
+            esc(x.r) +
+            '</div>' +
+            (x.a || []).map(([t, h]) => '<a class="btn-mini" href="' + esc(h) + '">' + esc(t) + ' →</a>').join(' ') +
+            (l.length > 1
+              ? '<div class="gf-otra">También: ' +
+                l
+                  .slice(1)
+                  .map((y) => chip(y.t))
+                  .join('') +
+                '</div>'
+              : '') +
+            '<div class="gf-r gf-sigue">¿Algo más?</div>'
+        : '<div class="gf-r">No tengo esa respuesta todavía. Ya quedó anotada para agregarla. ¿Me lo preguntas con otras palabras? También puedes mirar el <a href="ayuda.html">manual</a>.</div>',
+    );
   }
   function abrir() {
     if (!panel) {
@@ -3807,12 +3892,12 @@ const GuiaFlotante = (function () {
       panel.id = 'guiaPanel';
       panel.className = 'gf-panel';
       panel.setAttribute('role', 'dialog');
-      panel.setAttribute('aria-label', 'Pregúntale a la guía');
+      panel.setAttribute('aria-label', 'Guía del portal');
       panel.innerHTML =
-        '<div class="gf-cab"><b>Pregúntale a la guía</b><button type="button" class="gf-x" aria-label="Cerrar la guía">✕</button></div>' +
+        '<div class="gf-cab"><b>Guía del portal</b><button type="button" class="gf-x" aria-label="Cerrar la guía">✕</button></div>' +
+        '<div class="gf-res" aria-live="polite"><div class="gf-b gf-guia gf-cargando"><div class="gf-r">Un momento…</div></div></div>' +
         '<form class="gf-f"><input type="search" aria-label="Tu pregunta" placeholder="Escribe tu pregunta…" autocomplete="off">' +
         '<button type="submit" class="gf-ir" aria-label="Preguntar">➜</button></form>' +
-        '<div class="gf-sug"></div><div class="gf-res" aria-live="polite"><div class="gf-r">Cargando…</div></div>' +
         '<div class="gf-pie">Sin señal también funciona. <a href="ayuda.html">Manual completo</a></div>';
       document.body.appendChild(panel);
       panel.querySelector('.gf-x').addEventListener('click', cerrar);
@@ -3835,11 +3920,9 @@ const GuiaFlotante = (function () {
     panel.querySelector('input').focus();
     preparar()
       .then(() => {
-        panel.querySelector('.gf-sug').innerHTML = deEstaPantalla()
-          .map(chip)
-          .join('');
-        const r = panel.querySelector('.gf-res');
-        if (/Cargando/.test(r.textContent)) r.innerHTML = '';
+        const c = panel.querySelector('.gf-cargando');
+        if (c) c.remove();
+        if (!panel.querySelector('.gf-b')) saludar();
       })
       .catch(() => {
         panel.querySelector('.gf-res').innerHTML = '<div class="gf-r">No se pudo abrir la guía. Abre el <a href="ayuda.html">manual</a>.</div>';
@@ -3871,4 +3954,434 @@ const GuiaFlotante = (function () {
     else setTimeout(iniciar, 0);
   }
   return { iniciar, abrir, cerrar };
+})();
+/* ============================================================
+   14-licencia-modo.js — Licencia vencida: solo lectura a los 60 días (v175)
+   ------------------------------------------------------------
+   Contrato (cláusula séptima, v175): si la licencia vence, el portal sigue
+   igual 60 días (el administrador ve el aviso). Pasados 60 días queda en
+   SOLO LECTURA: se puede ver, buscar, imprimir y descargar todo, pero no
+   registrar cosas nuevas, hasta renovar.
+   Siempre se puede (es seguridad de la gente y obligación legal):
+     · reportar accidentes, incidentes, actos y condiciones inseguras;
+     · el buzón y las quejas de acoso (Decreto 1040 de 2026);
+     · entrar, salir y cambiar la clave.
+   La licencia la firma el proveedor (ECDSA, licencia.js). Se revisa al abrir
+   cada pantalla y el resultado queda en el equipo para que sin señal también aplique.
+   ============================================================ */
+const LicenciaModo = (function () {
+  const GRACIA = 60,
+    CLAVE = 'ssta-licencia-modo';
+  const MSG =
+    'La licencia del portal venció hace más de ' + GRACIA + ' días: el portal está en solo lectura. Puedes ver y descargar todo, ' +
+    'reportar accidentes y recibir quejas; para registrar lo demás, pide la renovación a tu proveedor.';
+  let solo = false,
+    info = null;
+  const hoy = () => new Date(Date.now() - 5 * 36e5).toISOString().slice(0, 10);
+  const mas = (f, d) => new Date(Date.parse(f + 'T12:00:00Z') + d * 864e5).toISOString().slice(0, 10);
+  try {
+    const c = JSON.parse(localStorage.getItem(CLAVE) || 'null');
+    if (c && typeof EMPRESA !== 'undefined' && c.lic === String(EMPRESA.licencia || '').slice(-24)) {
+      solo = !!(c.hasta && mas(c.hasta, GRACIA) < hoy());
+      info = c;
+    }
+  } catch (e) {}
+  const cargarJs = (src) =>
+    new Promise((ok) => {
+      if (typeof Licencia !== 'undefined') return ok();
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = s.onerror = () => ok();
+      document.head.appendChild(s);
+    });
+  const listo = (async () => {
+    if (typeof document === 'undefined' || typeof EMPRESA === 'undefined' || !EMPRESA.licencia) {
+      solo = false;
+      return;
+    }
+    try {
+      await cargarJs('licencia.js');
+      if (typeof Licencia === 'undefined') return;
+      const r = await Licencia.revisar();
+      const hasta = r.estado === 'vencida' && r.datos ? r.datos.hasta : '';
+      solo = !!(hasta && mas(hasta, GRACIA) < hoy());
+      info = { lic: String(EMPRESA.licencia).slice(-24), estado: r.estado, hasta };
+      try {
+        localStorage.setItem(CLAVE, JSON.stringify(info));
+      } catch (e) {}
+    } catch (e) {}
+    if (solo) aviso();
+  })();
+  function aviso() {
+    if (!document.body || document.getElementById('licSoloLectura')) return;
+    const d = document.createElement('div');
+    d.id = 'licSoloLectura';
+    d.className = 'lic-solo';
+    d.setAttribute('role', 'status');
+    d.textContent = 'Solo lectura: la licencia está vencida. Puedes consultar todo y reportar accidentes; para registrar lo demás, renueva con tu proveedor.';
+    document.body.insertBefore(d, document.body.firstChild);
+  }
+  /** ¿Este envío se puede hacer en solo lectura? */
+  function permitido(body) {
+    if (!body || typeof body !== 'object') return true;
+    if (body.__consulta || body.__guia) return true;
+    const a = String(body.action || '');
+    if (/^(login|logout|salir|sesion|cerrarSesion|cambiarClave|consulta|list|pendientes)$/i.test(a)) return true;
+    const t = String(body.tipo || (body.doc && body.doc.tipo) || '');
+    return /^(reporte|buzon|queja)$/.test(t);
+  }
+  /** Lo usa fetchWithRetry antes de cada envío. Devuelve el rechazo o null. */
+  async function revisarEnvio(cuerpo) {
+    if (!solo) {
+      try {
+        await Promise.race([listo, new Promise((r) => setTimeout(r, 2500))]);
+      } catch (e) {}
+    }
+    if (!solo) return null;
+    let b = cuerpo;
+    try {
+      if (typeof b === 'string') b = JSON.parse(b);
+    } catch (e) {
+      return null;
+    }
+    return permitido(b) ? null : { ok: false, codigoError: 'LICENCIA', error: MSG };
+  }
+  if (typeof document !== 'undefined' && solo) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', aviso);
+    else aviso();
+  }
+  return { revisarEnvio, permitido, listo, soloLectura: () => solo, info: () => info, GRACIA, MSG };
+})();
+/* ============================================================
+   15-datos-cruzados.js — Lo que ya está en el portal no se vuelve a pedir (v179)
+   ------------------------------------------------------------
+   Un dato se escribe una vez y las demás pantallas lo traen solas.
+   Aquí: los peligros de un cargo salen de la matriz de peligros
+   (columna «Cargos expuestos»), para la matriz de EPP por cargo, el
+   profesiograma y donde se pidan.
+   Coincide si el cargo está en «Cargos expuestos» (igual, contenido, o
+   «todos»); si ningún peligro nombra el cargo, prueba con las palabras
+   del cargo en el proceso, la zona o la actividad (p. ej. «Operario de
+   producción» ↔ proceso «Producción»).
+   Es puro (sin pantalla): lo prueban las pruebas en Node.
+   ============================================================ */
+const DatosCruzados = (function () {
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const VACIAS = /^(de|del|la|las|el|los|y|en|para|con|operario|operaria|auxiliar|asistente|tecnico|tecnica|jefe|lider|coordinador|coordinadora|profesional|analista|general|senior|junior)$/;
+  const res = (p) => (p && p.resumen) || p || {};
+  /** Peligros de la matriz que aplican a un cargo. peligros = filas de tipo «peligro» ({resumen} o el doc). */
+  function peligrosDelCargo(cargo, peligros) {
+    const n = norm(cargo);
+    if (!n) return { lista: [], texto: '', como: '' };
+    const filas = peligros || [];
+    const nombra = filas.filter((p) => {
+      const c = norm(res(p).cargos);
+      if (!c) return false;
+      const lst = c.split(/[,;/\n]| y /).map((x) => x.trim()).filter(Boolean);
+      return lst.some((k) => k === n || /^todos?( los cargos| el personal)?$/.test(k) || (k.length > 3 && (n.indexOf(k) !== -1 || k.indexOf(n) !== -1)));
+    });
+    let lista = nombra,
+      como = nombra.length ? 'cargos expuestos' : '';
+    if (!lista.length) {
+      const pal = n.split(' ').filter((w) => w.length > 3 && !VACIAS.test(w));
+      if (pal.length) {
+        lista = filas.filter((p) => {
+          const r = res(p),
+            t = norm([r.proceso, r.zona, r.actividad, r.tarea].join(' '));
+          return pal.some((w) => new RegExp('\\b' + w.replace(/[^a-z0-9]/g, '').slice(0, Math.max(4, w.length - 2))).test(t));
+        });
+        if (lista.length) como = 'proceso o actividad';
+      }
+    }
+    const textos = [];
+    lista.forEach((p) => {
+      const r = res(p),
+        t = [r.clasificacion, r.peligro || r.subtipo].filter(Boolean).join(': ');
+      if (t && textos.indexOf(t) === -1) textos.push(t);
+    });
+    return { lista, texto: textos.join('; '), como };
+  }
+  return { peligrosDelCargo, norm };
+})();
+/* ============================================================
+   16-paso-a-paso.js — Formularios largos como asistente de pasos (v182)
+   ------------------------------------------------------------
+   Muestra un formulario por partes: «Paso 2 de 5 · ¿Quién?», con Atrás y
+   Siguiente, y en el último paso el botón de guardar. «Ver todo junto»
+   vuelve al formulario completo (para quien ya lo conoce). No cambia los
+   campos ni cómo se guardan: solo esconde lo que no es del paso actual.
+   Los elementos que la pantalla esconde por su cuenta (hidden) siguen
+   escondidos: aquí se usa una clase aparte (.pp-fuera).
+     const w = PasoAPaso.montar({ raiz, antes, fin, pasos: [{ titulo, els: [el, …], validar }] });
+     w.destruir();
+   ============================================================ */
+const PasoAPaso = (function () {
+  const CLAVE = 'ssta-paso-a-paso';
+  let estilo = false;
+  function css() {
+    if (estilo || typeof document === 'undefined') return;
+    estilo = true;
+    const st = document.createElement('style');
+    st.textContent =
+      '.pp-fuera{display:none !important;}' +
+      '.pp-cab{position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0 10px;margin-bottom:6px;}' +
+      '.pp-tit{font-weight:800;font-size:var(--fs-titulo);margin:0 0 6px;}' +
+      '.pp-barra{display:flex;gap:4px;}.pp-barra span{flex:1;height:6px;border-radius:var(--r-xs);background:var(--n-150);}' +
+      '.pp-barra span.on{background:var(--ambar-500);}' +
+      '.pp-nav{display:flex;gap:8px;margin:12px 0;}.pp-nav .btn{flex:1;min-height:52px;}' +
+      '.pp-todo{background:none;border:0;color:var(--azul-700);text-decoration:underline;font-size:var(--fs-menor);cursor:pointer;padding:4px 0;}';
+    document.head.appendChild(st);
+  }
+  const todoJunto = () => {
+    try {
+      return localStorage.getItem(CLAVE) === 'todo';
+    } catch (e) {
+      return false;
+    }
+  };
+  function montar(o) {
+    css();
+    const pasos = (o.pasos || []).map((p) => Object.assign({}, p, { els: (p.els || []).filter(Boolean) })).filter((p) => p.els.length);
+    if (pasos.length < 2) return { destruir() {}, ir() {} };
+    const todos = [];
+    pasos.forEach((p) => p.els.forEach((e) => todos.push(e)));
+    let i = 0;
+    const cab = document.createElement('div');
+    cab.className = 'pp-cab';
+    const nav = document.createElement('div');
+    nav.className = 'pp-nav';
+    nav.innerHTML = '<button type="button" class="btn ghost" data-pp="atras">← Atrás</button><button type="button" class="btn amber" data-pp="sig">Siguiente →</button>';
+    const ref = o.antes || pasos[0].els[0];
+    ref.parentNode.insertBefore(cab, ref);
+    const fin = o.fin || null;
+    if (o.navTras) o.navTras.insertAdjacentElement('afterend', nav);
+    else (fin || todos[todos.length - 1]).insertAdjacentElement('beforebegin', nav);
+    function pintar() {
+      const todo = todoJunto();
+      todos.forEach((e) => e.classList.toggle('pp-fuera', !todo && pasos[i].els.indexOf(e) === -1));
+      if (fin) fin.classList.toggle('pp-fuera', !todo && i < pasos.length - 1);
+      nav.hidden = todo;
+      nav.querySelector('[data-pp="atras"]').style.visibility = i ? '' : 'hidden';
+      nav.querySelector('[data-pp="sig"]').classList.toggle('pp-fuera', i === pasos.length - 1);
+      cab.innerHTML = todo
+        ? '<button type="button" class="pp-todo" data-pp="pasos">Llenar por pasos</button>'
+        : '<p class="pp-tit">Paso ' + (i + 1) + ' de ' + pasos.length + ' · ' + esc(pasos[i].titulo) + '</p><div class="pp-barra" aria-hidden="true">' +
+          pasos.map((p, k) => '<span class="' + (k <= i ? 'on' : '') + '"></span>').join('') + '</div><button type="button" class="pp-todo" data-pp="todo">Ver todo junto</button>';
+    }
+    function ir(k) {
+      i = Math.max(0, Math.min(pasos.length - 1, k));
+      pintar();
+      try {
+        cab.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } catch (e) {}
+    }
+    const clic = (e) => {
+      const b = e.target.closest('[data-pp]');
+      if (!b) return;
+      const a = b.dataset.pp;
+      if (a === 'atras') ir(i - 1);
+      else if (a === 'sig') {
+        const v = pasos[i].validar ? pasos[i].validar() : '';
+        if (v) {
+          if (typeof UI !== 'undefined' && UI.toast) UI.toast(v, 'mal');
+          return;
+        }
+        ir(i + 1);
+      } else {
+        try {
+          localStorage.setItem(CLAVE, a === 'todo' ? 'todo' : 'pasos');
+        } catch (er) {}
+        pintar();
+      }
+    };
+    cab.addEventListener('click', clic);
+    nav.addEventListener('click', clic);
+    // Si al guardar falta algo de otro paso, se va a ese paso (la pantalla marca el campo con aria-invalid o field-invalid).
+    const alGuardar = () =>
+      setTimeout(() => {
+        const mal = todos.find((e) => e.matches('[aria-invalid="true"], .field-invalid') || e.querySelector('[aria-invalid="true"], .field-invalid'));
+        if (!mal || todoJunto()) return;
+        const k = pasos.findIndex((p) => p.els.indexOf(mal) !== -1);
+        if (k !== -1 && k !== i) ir(k);
+      }, 120);
+    if (fin) fin.addEventListener('click', alGuardar);
+    pintar();
+    return {
+      ir,
+      destruir() {
+        todos.forEach((e) => e.classList.remove('pp-fuera'));
+        if (fin) { fin.classList.remove('pp-fuera'); fin.removeEventListener('click', alGuardar); }
+        cab.remove();
+        nav.remove();
+      },
+    };
+  }
+  return { montar };
+})();
+/* ============================================================
+   IA — ayuda para redactar (v189)
+   ------------------------------------------------------------
+   IA.boton(campo, tarea, opciones) pone debajo de un campo de texto un botón
+   «✨ …» que manda lo escrito al servidor (action 'ia'); el servidor llama a
+   Claude con la clave que pegó el administrador. La respuesta se MUESTRA y la
+   persona decide: «Usar este texto», «Agregar al final» o «Descartar». Nunca
+   reemplaza solo. El botón no aparece si la IA no está activada.
+   Tareas: redactar · plan · causas · hallazgo. NUNCA se usa en salud.
+   opciones: { texto: () => string (qué enviar; por defecto el campo),
+               contexto: () => string, destino: campo donde poner el resultado }
+   ============================================================ */
+const IA = (function () {
+  let estado = null, pidiendo = null;
+  const ROT = { redactar: '✨ Mejorar la redacción', plan: '✨ Sugerir acciones', causas: '✨ Sugerir causas', hallazgo: '✨ Mejorar la redacción' };
+  async function activa() {
+    if (estado !== null) return estado;
+    if (pidiendo) return pidiendo;
+    pidiendo = (async () => {
+      try {
+        const c = sessionStorage.getItem('ssta-ia');
+        if (c === '1' || c === '0') return (estado = c === '1');
+      } catch (e) {}
+      if (typeof SGSST === 'undefined' || !SGSST.url() || !navigator.onLine || typeof Sesion === 'undefined' || !Sesion.token()) return (estado = false);
+      try {
+        const r = await SGSST.enviar({ action: 'ia', tarea: 'estado' }, null, { sinCola: true });
+        estado = !!(r && r.ok && r.activa);
+      } catch (e) {
+        estado = false;
+      }
+      try {
+        sessionStorage.setItem('ssta-ia', estado ? '1' : '0');
+      } catch (e) {}
+      return estado;
+    })();
+    return pidiendo;
+  }
+  function olvidar() {
+    estado = null;
+    pidiendo = null;
+    try {
+      sessionStorage.removeItem('ssta-ia');
+    } catch (e) {}
+  }
+  async function pedir(tarea, texto, contexto) {
+    const r = await SGSST.enviar({ action: 'ia', tarea, texto: String(texto || ''), contexto: String(contexto || '') }, null, { sinCola: true });
+    if (r && r.codigoError === 'SIN_IA') olvidar();
+    return r || { ok: false, error: 'Sin respuesta.' };
+  }
+  async function boton(campo, tarea, op) {
+    op = op || {};
+    if (!campo || campo.dataset.ia) return;
+    campo.dataset.ia = '1';
+    if (!(await activa())) return;
+    const caja = document.createElement('div');
+    caja.className = 'ia-caja';
+    caja.innerHTML = '<button type="button" class="btn-mini ia-btn">' + ROT[tarea] + '</button><div class="ia-res" hidden></div>';
+    campo.insertAdjacentElement('afterend', caja);
+    const b = caja.querySelector('.ia-btn'), res = caja.querySelector('.ia-res'), dest = op.destino || campo;
+    b.addEventListener('click', async () => {
+      const t = op.texto ? op.texto() : campo.value;
+      b.disabled = true;
+      b.textContent = 'Pensando…';
+      const r = await pedir(tarea, t, op.contexto ? op.contexto() : '');
+      b.disabled = false;
+      b.textContent = ROT[tarea];
+      res.hidden = false;
+      if (!r.ok) {
+        res.innerHTML = '<div class="aviso warn">' + esc(r.error || 'No se pudo.') + '</div>';
+        return;
+      }
+      res.innerHTML =
+        '<div class="ia-sug"><div class="ia-tit">Sugerencia de la IA: revísala antes de usarla</div><div class="ia-txt"></div>' +
+        '<div class="fila-btn"><button type="button" class="btn-mini" data-ia="usar">Usar este texto</button>' +
+        '<button type="button" class="btn-mini gris" data-ia="agregar">Agregar al final</button>' +
+        '<button type="button" class="btn-mini gris" data-ia="no">Descartar</button></div></div>';
+      res.querySelector('.ia-txt').textContent = r.texto;
+      res.onclick = (e) => {
+        const k = e.target.closest('[data-ia]');
+        if (!k) return;
+        if (k.dataset.ia === 'usar') dest.value = r.texto;
+        else if (k.dataset.ia === 'agregar') dest.value = (dest.value.trim() ? dest.value.trim() + '\n' : '') + r.texto;
+        if (k.dataset.ia !== 'no') dest.dispatchEvent(new Event('input', { bubbles: true }));
+        res.hidden = true;
+        res.innerHTML = '';
+      };
+    });
+  }
+  return { activa, olvidar, pedir, boton };
+})();
+/* ============================================================
+   v190 · Errores de los celulares, ANÓNIMOS, al servidor de la empresa
+   ------------------------------------------------------------
+   Un error de JavaScript o un bloqueo de la política de seguridad (CSP) se manda a
+   la raíz del servidor único ({ __error: { m, p, v } }): solo el mensaje (sin
+   números largos ni correos), la página y la versión. Nada de lo escrito, ni el
+   usuario. Máximo 5 por página abierta y no repite el mismo mensaje. El proveedor
+   los ve en su consola sin esperar capturas por WhatsApp.
+   ============================================================ */
+const ErroresRemotos = (function () {
+  const vistos = new Set();
+  let enviados = 0;
+  function raiz() {
+    const s = typeof EMPRESA !== 'undefined' && EMPRESA.servidor ? String(EMPRESA.servidor).trim().replace(/\/+$/, '') : '';
+    return /^https:\/\//.test(s) ? s : '';
+  }
+  function limpiar(t) {
+    return String(t || '')
+      .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[correo]')
+      .replace(/\d{5,}/g, '[número]')
+      .replace(/https?:\/\/\S+/g, '[url]')
+      .slice(0, 160);
+  }
+  function anotar(msg) {
+    const r = raiz();
+    if (!r || !navigator.onLine || enviados >= 5 || typeof fetch === 'undefined') return;
+    const m = limpiar(msg);
+    if (m.length < 3 || vistos.has(m) || /ResizeObserver loop|Script error\.?$/i.test(m)) return;
+    vistos.add(m);
+    enviados++;
+    const p = (location.pathname.split('/').pop() || 'index.html').slice(0, 40);
+    const v = (typeof PORTAL_CONFIG !== 'undefined' && PORTAL_CONFIG.VERSION) || (document.querySelector('.version-portal') || {}).textContent || '';
+    try {
+      fetch(r, { method: 'POST', body: JSON.stringify({ __error: { m, p, v: String(v).replace(/[^\w.]/g, '').slice(-10) } }), keepalive: true }).catch(() => {});
+    } catch (e) {}
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('error', (e) => anotar((e && e.message) || 'Error'));
+    window.addEventListener('unhandledrejection', (e) => anotar('Promesa: ' + ((e && e.reason && (e.reason.message || e.reason)) || '')));
+  }
+  if (typeof document !== 'undefined') document.addEventListener('securitypolicyviolation', (e) => anotar('CSP: ' + (e.violatedDirective || '') + ' ' + String(e.blockedURI
+      || '').split('?')[0].split('/').pop()));
+  return { anotar, limpiar };
+})();
+/* ============================================================
+   v191 · Recordar la sede, el centro de costos o la obra
+   ------------------------------------------------------------
+   En campo se llenan muchos formularios seguidos en el mismo frente de obra.
+   Un campo cuyo rótulo dice «centro de costos», «sede», «obra» o «frente» se
+   llena solo con lo último que se eligió EN ESE MISMO CAMPO de esa página
+   (solo si está vacío). Se guarda en este equipo; no es un dato personal.
+   ============================================================ */
+const RecordarSede = (function () {
+  const RE = /^\s*(centro de costos?|sede|obra|frente( de (obra|trabajo))?)\b/i;   // v192: el rótulo debe EMPEZAR así («Mano de obra» no)
+  const clave = (el) => 'ssta-ultima-sede:' + (location.pathname.split('/').pop() || 'index') + ':' + (el.id || el.name || '');
+  function rotulo(el) {
+    const l = el.id && document.querySelector('label[for="' + (window.CSS && CSS.escape ? CSS.escape(el.id) : el.id) + '"]');
+    return ((l && l.textContent) || el.getAttribute('aria-label') || el.placeholder || '').trim();
+  }
+  function preparar(el) {
+    if (el.dataset.recSede || !(el.id || el.name) || !RE.test(rotulo(el))) return;
+    el.dataset.recSede = '1';
+    if (!el.value) {
+      let v = ''; try { v = localStorage.getItem(clave(el)) || ''; } catch (e) {}
+      if (v && (el.tagName !== 'SELECT' || [...el.options].some((o) => o.value === v))) { el.value = v; el.dispatchEvent(new Event('change', { bubbles: true })); }
+    }
+    el.addEventListener('change', () => { try { if (el.value) localStorage.setItem(clave(el), el.value); } catch (e) {} });
+  }
+  function revisar(raiz) { (raiz || document).querySelectorAll('input[type=text], input:not([type]), select').forEach(preparar); }
+  if (typeof document !== 'undefined') {
+    let t = null;
+    const iniciar = () => { revisar(document); new MutationObserver(() => { clearTimeout(t); t = setTimeout(() => revisar(document), 300); }).observe(document.body,
+        { childList: true, subtree: true }); };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', iniciar); else iniciar();
+  }
+  return { revisar };
 })();

@@ -11,43 +11,21 @@ const GUIA_PREGUNTAS = (function () {
   const RESPUESTAS = [
     // ── Arrancar con un cliente ──
     {
-      p: ['¿Por dónde empiezo con un cliente nuevo?', '¿Qué hago primero?', 'Cómo arranco la implementación del SG-SST'],
+      p: ['¿Por dónde empiezo con un cliente nuevo?', '¿Por dónde inicio?', '¿Qué hago primero?', 'Cómo arranco la implementación del SG-SST'],
       k: 'empezar iniciar arrancar primero cliente nuevo implementar implementación orden pasos',
       r:
-        'Sigue «Empezar con un cliente nuevo»: un solo camino en orden. 1) Instalar: servidor, datos de la empresa y ' +
-        'plan, usuarios. 2) Base del SG-SST: personal, política, matriz de peligros, matriz legal, COPASST, ' +
-        'Convivencia, plan anual y emergencias. 3) Primer mes: inducción, equipos y QR, primera inspección, entrega de ' +
-        'EPP y cierre del mes. Arriba siempre te dice cuál es el siguiente.',
-      a: [['Empezar con un cliente nuevo', 'empezar.html']],
+        'Sigue «Por dónde iniciar»: un solo camino en orden. 1) Base del SG-SST: personal, política, matriz de ' +
+        'peligros, matriz legal, COPASST, Convivencia, plan anual y emergencias. 2) Primer mes: inducción, equipos y QR, ' +
+        'primera inspección, entrega de EPP y cierre del mes. Arriba siempre te dice cuál es el siguiente.',
+      a: [['Por dónde iniciar', 'empezar.html']],
     },
     {
-      p: ['¿Cómo instalo el portal para una empresa?', 'Instalar el servidor', 'Conectar el servidor de Google'],
-      k: 'instalar instalación servidor apps script google drive enlace conectar desplegar',
+      p: ['¿Cómo se instala el portal?', 'Instalar el servidor', 'Cambiar el logo o el nombre de la empresa', '¿Qué plan tengo?'],
+      k: 'instalar instalación servidor apps script google drive configurar logo nombre nit plan cambiar planes',
       r:
-        'En «Instalar» está el paso a paso: se copia el servidor a la cuenta de Google de la empresa, se publica y se ' +
-        'pega su enlace en el portal. Los datos quedan en el Drive de la empresa. Con «Estado del sistema» compruebas ' +
-        'que responde.',
-      a: [
-        ['Instalar', 'instalar.html'],
-        ['Estado del sistema', 'estado.html'],
-      ],
-    },
-    {
-      p: ['¿Cómo agrego una empresa cliente?', 'Configurar una empresa nueva', 'Cambiar el logo o el nombre de la empresa'],
-      k: 'configurar empresa cliente logo nombre nit colores configurador agregar crear',
-      r:
-        'En el configurador eliges «empresa cliente», llenas nombre, NIT y logo, y eliges el plan (SG-SST, SG-SST + ' +
-        'Obra o Integral). Al guardar sale el archivo de la empresa para subir al sitio.',
-      a: [['Configurador', 'configurar-empresa.html']],
-    },
-    {
-      p: ['¿Qué plan le vendo?', '¿Qué trae cada plan?', 'Diferencia entre los planes'],
-      k: 'plan planes vender precio integral obra sgsst modulos incluye diferencia',
-      r:
-        'SG-SST (base): todo el ciclo de la Res. 0312 con EPP, capacitación, contratistas y proveedores. SG-SST + Obra: ' +
-        'suma permisos de trabajo, ATS, preoperacionales y lo de campo. Integral: suma ambiental, calidad y PESV. En el ' +
-        'configurador los módulos salen agrupados así.',
-      a: [['Configurador', 'configurar-empresa.html']],
+        'La instalación, la configuración de la empresa (nombre, NIT, logo) y el cambio de plan los hace tu proveedor del ' +
+        'portal. Los datos quedan en el Google Drive de tu empresa. Con «Estado del sistema» compruebas que todo responde.',
+      a: [['Estado del sistema', 'estado.html']],
     },
     {
       p: ['¿Cómo creo los usuarios?', 'Dar acceso a un trabajador', 'Qué roles hay'],
@@ -155,6 +133,48 @@ const GUIA_PREGUNTAS = (function () {
       k: 'salud datos medicos examen diagnostico privacidad quien ve confidencial',
       r: 'Solo administrador y SST. Del concepto médico se guarda si es apto y sus restricciones; el diagnóstico nunca se guarda.',
       a: [['Salud', 'salud.html']],
+    },
+    {
+      p: ['¿Cómo anoto una tarea o un recordatorio?', 'Poner una tarea en el calendario'],
+      k: 'tarea tareas recordatorio recordar calendario agenda anotar pendiente',
+      r:
+        'En Gestión, junto a «Para hoy y esta semana», está el calendario: toca «+ Tarea», escribe qué hay que hacer, ' +
+        'el día, la hora y cuándo recordártela. Te llega en el correo diario de avisos y, con el portal abierto, te ' +
+        'avisa a la hora. «✓ Hecha» la cierra.',
+      a: [['Gestión', 'index.html#sg']],
+    },
+    {
+      p: ['¿Cómo le doy acceso a un auditor?', 'Enlace para el auditor o la ARL'],
+      k: 'auditor auditoria arl ministerio enlace acceso externo consultor ver solo lectura',
+      r:
+        'En «Auditorías», abajo, está «Enlaces para auditores» (solo el administrador). Eliges quién audita, por ' +
+        'cuántos días y qué módulos puede ver. El auditor entra solo con el enlace: sin usuario y sin la clave del ' +
+        'portal, y solo puede leer.',
+      a: [['Auditorías', 'auditorias.html']],
+    },
+    {
+      p: ['¿Cómo registro la seguridad social de todos?', 'PILA del mes para todo el personal'],
+      k: 'seguridad social pila planilla pago aportes todos mes personal',
+      r:
+        'En «Personal habilitado», toca «Seguridad social del mes (para todos)»: pones la fecha de pago y queda ' +
+        'registrada para todo el personal propio de una vez. Los de contratistas llevan la suya.',
+      a: [['Personal habilitado', 'habilitacion.html']],
+    },
+    {
+      p: ['¿Puedo subir la firma de una persona?', 'Subir una foto de la firma'],
+      k: 'firma subir foto imagen escaneo escaneada firmar',
+      r:
+        'Sí. En cada recuadro de firma está «Subir firma (foto)»: elige una foto o escaneo de la firma en papel blanco. El ' +
+        'portal limpia el fondo y la pone en el recuadro. Revísala antes de guardar.',
+      a: [],
+    },
+    {
+      p: ['¿Cómo cargo el listado maestro de documentos?', 'Subir el listado maestro desde Excel'],
+      k: 'listado maestro documentos excel cargar subir control documental codigos versiones',
+      r:
+        'En «Documental» → Listado maestro → «Cargar listado maestro desde Excel». Sirve la plantilla o tu propio ' +
+        'formato: el portal empareja las columnas por su nombre (código, nombre, versión, fecha, responsable…).',
+      a: [['Documental', 'documental.html']],
     },
     // ── Norma ──
     {
@@ -275,7 +295,7 @@ const GUIA_PREGUNTAS = (function () {
   const VACIAS = new Set(
     ('a al algo alguien como con cual cuales cuando cuanto cuantos cuanta cuantas de del desde donde el ella en es ' +
       'esta este esto hay hacer hago la las le lo los me mi mis no o para pero por puedo que quien se si sin sobre su ' +
-      'sus tengo un una uno y ya debo debe hace').split(' '),
+      'sus tengo un una uno y ya debo debe hace pongo poner doy dar puede').split(' '),
   );
   const SIN = {
     contrasena: 'clave',

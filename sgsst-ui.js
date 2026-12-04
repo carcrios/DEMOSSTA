@@ -24,6 +24,7 @@ const UI = (function () {
   }
   /** Ventana inferior. Devuelve {el, cerrar}. fijo: no se cierra tocando afuera. */
   function modal(html, fijo) {
+    // El rol de diálogo, el foco adentro, el Tab que no se sale y Escape los pone fuente/common/11-accesibilidad.js (v130).
     const f = document.createElement('div');
     f.className = 'modal-fondo';
     f.innerHTML = '<div class="modal">' + html + '</div>';
@@ -114,6 +115,44 @@ const UI = (function () {
       fr.readAsDataURL(archivo);
     });
   }
+  /* v182 · Evidencia con fecha, hora y GPS: cada foto lleva impresos abajo la fecha y hora en que se tomó
+     (la del archivo si es reciente, si no la de ahora) y, si la persona da permiso, la ubicación.
+     Va impreso en la imagen: no se pierde al imprimir, al pasar a PDF ni al reenviar. */
+  function gpsAhora() {
+    return new Promise((ok) => {
+      try { const g = JSON.parse(sessionStorage.getItem('ssta-gps') || 'null'); if (g && Date.now() - g.t < 600000) return ok(g); } catch (e) {}
+      if (!navigator.geolocation) return ok(null);
+      const t = setTimeout(() => ok(null), 6000);
+      try {
+        navigator.geolocation.getCurrentPosition((p) => { clearTimeout(t); const g = { lat: p.coords.latitude, lon: p.coords.longitude, prec: p.coords.accuracy, t: Date.now() };
+          try { sessionStorage.setItem('ssta-gps', JSON.stringify(g)); } catch (e) {} ok(g); }, () => { clearTimeout(t); ok(null); }, { enableHighAccuracy: true, maximumAge: 300000, timeout: 5500 });
+      } catch (e) { clearTimeout(t); ok(null); }
+    });
+  }
+  async function selloFoto(archivo) {
+    const lm = archivo && archivo.lastModified, ahora = Date.now();
+    const cuando = new Date(lm && ahora - lm < 7 * 864e5 && lm <= ahora + 6e4 ? lm : ahora);
+    const dos = (n) => String(n).padStart(2, '0');
+    const txt = dos(cuando.getDate()) + '/' + dos(cuando.getMonth() + 1) + '/' + cuando.getFullYear() + ' ' + dos(cuando.getHours()) + ':' + dos(cuando.getMinutes());
+    const g = await gpsAhora();
+    return txt + (g ? ' · ' + g.lat.toFixed(5) + ', ' + g.lon.toFixed(5) + (g.prec ? ' (±' + Math.round(g.prec) + ' m)' : '') : '');
+  }
+  function sellar(dataUrl, texto) {
+    return new Promise((ok) => {
+      const img = new Image();
+      img.onerror = () => ok(dataUrl);
+      img.onload = () => {
+        const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+        const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+        const fs = Math.max(12, Math.round(c.width / 38)), h = Math.round(fs * 1.7);
+        g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(0, c.height - h, c.width, h);
+        g.fillStyle = '#fff'; g.font = '600 ' + fs + 'px system-ui, sans-serif'; g.textBaseline = 'middle';
+        g.fillText(texto, Math.round(fs * 0.6), c.height - h / 2, c.width - fs);
+        ok(c.toDataURL('image/jpeg', 0.82));
+      };
+      img.src = dataUrl;
+    });
+  }
   /** Galería de fotos con botón de cámara. Devuelve {get, set}. */
   function fotos(contenedor, opciones) {
     opciones = opciones || {};
@@ -125,7 +164,9 @@ const UI = (function () {
       const inp = contenedor.querySelector('input[type=file]');
       if (inp) inp.addEventListener('change', async () => {
         const f = inp.files[0]; if (!f) return;
-        try { lista.push(await comprimir(f)); pintar(); if (opciones.alCambiar) opciones.alCambiar(); } catch (e) { toast('No se pudo agregar la foto: ' + e.message, 'mal'); }
+        try { const sello = opciones.sinSello ? null : await selloFoto(f);
+          lista.push(await comprimir(f).then((d)=> sello ? sellar(d, sello) : d)); pintar(); if (opciones.alCambiar) opciones.alCambiar(); } catch (e) { toast('No se pudo agregar la foto: ' +
+            e.message, 'mal'); }
       });
       contenedor.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => { lista.splice(+b.dataset.q, 1); pintar(); if (opciones.alCambiar) opciones.alCambiar(); }));
     };
@@ -166,17 +207,10 @@ const UI = (function () {
     if (personas) return personas;
     const mapa = {};
     const agregar = (p) => { const k = Habilitacion.clave(p.cedula) || ('N:' + String(p.nombre || '').toUpperCase()); if (!p.nombre) return; if (!mapa[k]) mapa[k] = { nombre: p.nombre, cedula: p.cedula || '', cargo: p.cargo || '', area: p.area || '', empresa: p.empresa || '' }; else ['cargo', 'area', 'empresa'].forEach((c) => { if (!mapa[k][c] && p[c]) mapa[k][c] = p[c]; }); };
-    try { (SGSST._lsGet('ssta-personal-lista', []) || []).forEach(agregar); } catch (e) {}
-    try { const m = await Habilitacion.cargar(); Object.keys(m || {}).forEach((k) => agregar(m[k])); } catch (e) {}
-    const B = PORTAL_CONFIG.BACKENDS.personal;
-    if (B && B.url && navigator.onLine) {
-      try {
-        const r = await fetchWithRetry(B.url + '?action=listPersonal&token=' + encodeURIComponent(PORTAL_CONFIG.API_TOKEN));
-        const j = await r.json();
-        const l = (j && (j.personal || j.rows)) || [];
-        if (l.length) { SGSST._lsSet('ssta-personal-lista', l.map((p) => ({ nombre: p.nombre, cedula: p.cedula, cargo: p.cargo }))); l.forEach(agregar); }
-      } catch (e) {}
-    }
+    // v174: SOLO el personal que la empresa incluyó en Personal habilitado (activo y ya revisado). Antes se mezclaba
+    // la base del anexo de permisos (personas de otras obras o de contratistas) y aparecía gente que nunca se agregó.
+    try { const m = await Habilitacion.cargar(); Object.keys(m || {}).forEach((k) => { const p = m[k] || {}; if (p.activo !== false && !p.porRevisar && !p.fusionadoCon) agregar(p); }); } catch (e) {}
+    try { SGSST._lsSet('ssta-personal-lista', []); } catch (e) {}
     personas = Object.keys(mapa).map((k) => mapa[k]).sort((a, b) => a.nombre.localeCompare(b.nombre));
     return personas;
   }
@@ -199,7 +233,7 @@ const UI = (function () {
       caja = document.createElement('div'); caja.className = 'ac';
       caja.innerHTML = l.length ? l.map((p, i) => '<button type="button" data-i="' + i + '">' + esc(p.nombre) + '<small>' + esc([p.cedula && 'C.C. ' + p.cedula, p.cargo].filter(Boolean).join(' · ')) + '</small></button>').join('') +
           (!q && todas.length > 8 ? '<div class="ac-nota">Escribe para buscar entre ' + todas.length + ' personas</div>' : '')
-        : '<div class="ac-nota">' + (todas.length ? 'Nadie coincide: se guarda tal como lo escribes.' : 'Aún no hay personas registradas (Habilitación del personal). Escribe el nombre completo.') + '</div>';
+        : '<div class="ac-nota">' + (todas.length ? 'Nadie coincide: se guarda tal como lo escribes.' : 'Aún no hay personas en Personal habilitado. Escribe el nombre completo.') + '</div>';
       field.appendChild(caja);
       caja.addEventListener('mousedown', (e) => e.preventDefault());
       caja.addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (!b) return; alElegir(l[+b.dataset.i]); cerrar(); input.dispatchEvent(new Event('change', { bubbles: true })); });
@@ -430,7 +464,8 @@ const UI = (function () {
   /** Selección de varios para eliminar en una lista cuyos elementos tienen [data-<atributo>]=id.
       seleccionVarios({ lista, barra, atributo: 'id', que: 'personas', alTerminar }) */
   function seleccionVarios(o) {
-    if (!o.lista || !o.barra || !puedeEliminar()) return;
+    if (!o.lista || !o.barra || !puedeEliminar() || o.lista.dataset.selVarios) return;
+    o.lista.dataset.selVarios = '1';
     const at = o.atributo || 'id', sel = new Set();
     let activo = false;
     const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn ghost mini sel-varios'; btn.textContent = 'Seleccionar para eliminar';
@@ -465,6 +500,35 @@ const UI = (function () {
         '.sel-pie .sel-n{font-weight:800;font-size:var(--fs-base);padding:0 4px;}.sel-pie .btn{margin:0 !important;min-height:40px;width:auto;}.btn.rojo{background:var(--rojo-500) !important;color:#fff !important;border-color:var(--rojo-500) !important;}.btn.rojo:disabled{opacity:.45;}';
       document.head.appendChild(st);
     }
+  }
+
+  /* ── v176 · Seleccionar varios y eliminar, EN TODAS LAS LISTAS ──
+     Antes solo lo tenían Personal, Inspecciones, Preoperacionales y Entregas de EPP. Ahora cualquier lista de
+     registros (elementos con data-id/-abrir/-ver = un id del portal, como INS-…, EXA-…) recibe «Seleccionar para
+     eliminar» arriba. Lo eliminado va a la Papelera (30 días) y se puede deshacer. Solo Administrador y SST. */
+  const RE_ID = /^[A-Z]{2,8}-[A-Za-z0-9_-]{3,}$/;
+  const SIN_AUTO = /(^|\/)(papelera|auditor|asesor|admin|gerencia|informe|informe-mes|indicadores|pantalla-planta|convivencia|index|estado|ayuda)\.html$/;
+  function autoSeleccion() {
+    if (!puedeEliminar() || SIN_AUTO.test(location.pathname) || document.body.hasAttribute('data-sin-seleccion')) return;
+    const grupos = new Map();
+    document.querySelectorAll('[data-id],[data-abrir],[data-ver]').forEach((el) => {
+      const at = el.hasAttribute('data-id') ? 'id' : el.hasAttribute('data-abrir') ? 'abrir' : 'ver', v = el.getAttribute('data-' + at), p = el.parentElement;
+      if (!p || !RE_ID.test(v || '') || el.closest('.modal,.ui-modal,dialog,header,nav,.sel-pie,[data-sin-seleccion]')) return;
+      if (p.dataset.selVarios || p.dataset.selAuto) return;
+      if (!grupos.has(p)) grupos.set(p, at);
+    });
+    grupos.forEach((at, lista) => {
+      lista.dataset.selAuto = '1';
+      const barra = document.createElement('div'); barra.className = 'sel-barra';
+      lista.parentElement.insertBefore(barra, lista);
+      seleccionVarios({ lista, barra, atributo: at, que: 'este registro', alTerminar: () => setTimeout(() => location.reload(), 600) });
+    });
+  }
+  if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
+    let tAuto = 0;
+    const lanzar = () => { clearTimeout(tAuto); tAuto = setTimeout(autoSeleccion, 500); };
+    const iniciarAuto = () => { lanzar(); new MutationObserver(lanzar).observe(document.body, { childList: true, subtree: true }); };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', iniciarAuto); else iniciarAuto();
   }
 
   /* ── Adjuntos (certificados, actas escaneadas, hojas de seguridad…) ──

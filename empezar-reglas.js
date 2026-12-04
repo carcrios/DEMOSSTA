@@ -1,5 +1,5 @@
 /* ============================================================
-   empezar-reglas.js — El camino para arrancar con un cliente nuevo (v172)
+   empezar-reglas.js — Por dónde iniciar (v172; v174 sin la fase de instalar)
    ------------------------------------------------------------
    Un solo camino, en orden, desde instalar el portal hasta cerrar el primer
    mes. Cada paso se marca solo cuando el portal ve que ya está hecho (hay
@@ -13,35 +13,8 @@ const EMPEZAR = (function () {
              'comite:x' comité x conformado · null = se marca a mano */
   const PASOS = [
     [
-      'servidor',
-      1,
-      'Conecta el servidor de la empresa',
-      'Ahí quedan todos los registros (en el Google Drive de la empresa).',
-      'Sigue «Instalar» y pega el enlace del servidor.',
-      'instalar.html',
-      'srv',
-    ],
-    [
-      'empresa',
-      1,
-      'Pon los datos de la empresa y elige el plan',
-      'Nombre, NIT, logo y los módulos que va a usar.',
-      'Configurador → empresa cliente → plan.',
-      'configurar-empresa.html',
-      'emp',
-    ],
-    [
-      'usuarios',
-      1,
-      'Crea los usuarios',
-      'Uno por persona con su rol: SST, supervisor, comité, gerencia.',
-      'Usuarios → «Nuevo usuario».',
-      'usuarios.html',
-      'usu',
-    ],
-    [
       'personal',
-      2,
+      1,
       'Sube el personal',
       'Todo sale de aquí: permisos, EPP, inducciones, exámenes.',
       'Pega la lista de Excel: nombre, cédula y cargo.',
@@ -50,7 +23,7 @@ const EMPEZAR = (function () {
     ],
     [
       'politica',
-      2,
+      1,
       'Política y objetivos del SG-SST',
       'Res. 0312: política firmada, comunicada y con objetivos medibles.',
       'Documental → Política y objetivos: «Corregir», guarda y saca el PDF para firmar.',
@@ -59,7 +32,7 @@ const EMPEZAR = (function () {
     ],
     [
       'peligros',
-      2,
+      1,
       'Matriz de peligros',
       'Base de todo el sistema: de aquí salen controles, EPP e inspecciones.',
       'Peligros → un peligro por proceso o tarea, con su valoración y controles.',
@@ -68,7 +41,7 @@ const EMPEZAR = (function () {
     ],
     [
       'legal',
-      2,
+      1,
       'Matriz legal',
       'Las normas que le aplican a la empresa y si las cumple.',
       'Documental → Matriz legal: «+ Norma» o cárgala desde Excel.',
@@ -77,7 +50,7 @@ const EMPEZAR = (function () {
     ],
     [
       'copasst',
-      2,
+      1,
       'Conforma el COPASST (o el vigía)',
       'Obligatorio. Vigía si son menos de 10 trabajadores.',
       'COPASST → conformación con el acta de elección.',
@@ -86,7 +59,7 @@ const EMPEZAR = (function () {
     ],
     [
       'convivencia',
-      2,
+      1,
       'Conforma el Comité de Convivencia',
       'Obligatorio (Res. 652 de 2012); se reúne cada 3 meses.',
       'Convivencia → conformación.',
@@ -95,7 +68,7 @@ const EMPEZAR = (function () {
     ],
     [
       'plananual',
-      2,
+      1,
       'Arma el plan anual de trabajo',
       'Res. 0312: plan firmado con responsables, fechas y recursos.',
       'Plan anual → «Sugerencias según la empresa» lo arranca por ti.',
@@ -104,7 +77,7 @@ const EMPEZAR = (function () {
     ],
     [
       'emergencias',
-      2,
+      1,
       'Plan de emergencias y brigada',
       'Análisis de amenazas, brigada y al menos un simulacro al año.',
       'Emergencias → amenazas, brigada y puntos de encuentro.',
@@ -113,7 +86,7 @@ const EMPEZAR = (function () {
     ],
     [
       'induccion',
-      3,
+      2,
       'Haz la inducción del personal',
       'Antes de empezar a trabajar, con registro y evaluación.',
       'Inducción → por grupo; firman en el celular.',
@@ -122,7 +95,7 @@ const EMPEZAR = (function () {
     ],
     [
       'equipos',
-      3,
+      2,
       'Registra los equipos e imprime los QR',
       'Así se hacen los preoperacionales y las inspecciones desde el celular.',
       'Inspecciones → equipos; luego Etiquetas QR.',
@@ -131,7 +104,7 @@ const EMPEZAR = (function () {
     ],
     [
       'inspeccion',
-      3,
+      2,
       'Haz la primera inspección',
       'El cronograma de inspecciones sale de la matriz de peligros.',
       'Inspecciones → elige la plantilla y recorre el sitio.',
@@ -140,7 +113,7 @@ const EMPEZAR = (function () {
     ],
     [
       'entrega',
-      3,
+      2,
       'Registra la primera entrega de EPP',
       'Con firma del trabajador: es la prueba ante la ARL.',
       'Entrega de EPP → busca la cédula y firma.',
@@ -149,7 +122,7 @@ const EMPEZAR = (function () {
     ],
     [
       'cierre',
-      3,
+      2,
       'Cierra el primer mes',
       'Indicadores y el informe mensual para la gerencia o el cliente.',
       'Cierre del mes; luego Informe mensual → PDF.',
@@ -157,7 +130,7 @@ const EMPEZAR = (function () {
       'tipo:cierremes',
     ],
   ];
-  const FASES = { 1: 'Instalar el portal', 2: 'Montar la base del SG-SST', 3: 'Poner a andar el primer mes' };
+  const FASES = { 1: 'Montar la base del SG-SST', 2: 'Poner a andar el primer mes' };   // v174: sin «instalar el portal»
   /** Los tipos de registro que hay que pedir para saber qué está hecho. */
   const TIPOS = [
     ...new Set(

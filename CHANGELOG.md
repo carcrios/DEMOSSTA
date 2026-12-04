@@ -3,6 +3,286 @@
 Lo más nuevo arriba. Al sacar una versión: `node herramientas/subir-version.js`,
 anotarla aquí y `node herramientas/empaquetar.js`.
 
+## v192 — Revisión completa con 7 revisores: correcciones
+
+- **Convivencia y sedes:** los pendientes ya no muestran acciones reservadas de Convivencia ni registros de otra sede; nadie que no pueda ver un acta reservada puede cambiarla; no se crean registros de otra sede; adjuntos, historial y búsqueda respetan la sede.
+- **Fotos y firmas en Drive:** si Drive falla un momento, la imagen ya no se pierde al volver a guardar; la migración termina aunque las imágenes estén apagadas o alguna no pase; las imágenes que ya no se usan van a la papelera de Drive.
+- **Trozos:** ATS y Asistencia reensamblan igual que el resto (un guardado cortado a mitad ya no deja el documento dañado).
+- **Firmas viejas:** los sellos anteriores sin referencia siguen valiendo y no se cambia quién firmó.
+- **FURAT:** los testigos leídos del PDF pasan a la investigación; el PDF pendiente no queda colgado en la pantalla de gracias.
+- **Indicadores:** el informe del mes cuenta como AT solo «Accidente de trabajo» (igual que los días); con dos accidentes de la misma persona, la ausencia del segundo no borra los días del primero.
+- **Comités:** el quórum se calcula sobre los principales del periodo, aunque se quite de la lista a quien faltó.
+- **Pantallas:** verificar.html tapa la cédula también con puntos o letras; IA y Telegram no se quedan en «Guardando…» sin señal; el preoperacional dice qué fila está en «Malo»; «cambios sin guardar» solo si la persona escribió algo; recordar sede solo en campos cuyo rótulo empieza por sede, obra, frente o centro de costos.
+- Nota: los respaldos copian la hoja Imagenes (punteros); la carpeta «Fotos y firmas SG-SST» de Drive se respalda con Drive.
+
+## v191 — Lo que quedaba de las revisiones: fotos en Drive, permisos por sede, avisos por Telegram
+
+**Requiere volver a desplegar el servidor (Portal-SSTA.gs).**
+
+- **Fotos y firmas en Drive**: las nuevas se guardan como archivo en la carpeta «Fotos y firmas SG-SST» y en la hoja solo
+  queda la referencia con su huella SHA-256 (si alguien cambia el archivo, no se entrega). El libro deja de crecer con
+  imágenes. Las que ya estaban pasan solas con el aviso diario, por tandas (o ▶ `migrarImagenesADrive`). Se apaga con la
+  propiedad `IMAGENES_EN_DRIVE = 0`.
+- **Versión del esquema de datos**: los cambios de estructura son pasos numerados que corren una sola vez
+  (▶ `actualizarEsquema`).
+- **Permisos por sede u obra, en el servidor**: en Usuarios se le marcan sedes a un supervisor, comité o consulta; solo ve,
+  abre y cambia lo de esas sedes (por sede, centro de costos, obra o área). Admin y SST ven todo.
+- **Avisos inmediatos por Telegram** (o webhook de Teams/Slack): accidente de trabajo, incidente de alto potencial, queja de
+  convivencia o buzón nuevo, y cada mañana cuántos temas hay vencidos. Sin nombres ni contenido reservado. Se configura en
+  Usuarios con el token del bot y el id del grupo; botón para enviar una prueba.
+- Lo pendiente del inicio se guarda 10 minutos en caché y se recalcula con cada cambio (abre más rápido con varios usuarios).
+- Búsquedas por cédula sin leer toda la hoja; claves de imagen con SHA-256.
+- Auditor: grupos nuevos (ambiental, químicos, programas) y «Ver sus consultas» abre la bitácora filtrada.
+- Acta de conformación de Convivencia con la declaración de inhabilidad; el vigía de SST firma solo (sin «Secretario»).
+- Aviso de privacidad y autorización de datos con dirección, ciudad y teléfono del responsable, a quién se transmiten los
+  datos, la política, y **copia literal del texto que la persona aceptó**. Licencia: quién licencia y ley aplicable.
+- El portal recuerda la última sede, centro de costos u obra en cada formulario.
+- Proveedores: dar de alta dos veces ya no duplica. Botones de adjuntos de 44 px; tablas que se desplazan de lado en el celular.
+- `empresas/LEEME.txt`: respaldar la carpeta antes de actualizar y cómo es la dirección de cada cliente (?e=).
+
+## v190 — Todas las correcciones de las revisiones externas: confidencialidad, campo, cifras, norma y accesibilidad
+
+**Requiere volver a desplegar el servidor (Portal-SSTA.gs).** Lo más importante de las cuatro revisiones:
+
+**Confidencialidad y seguridad**
+- **Comité de Convivencia (Res. 3461 de 2025):** sus actas ya no salen por el enlace de firma, los adjuntos ni el historial a
+  quien no es del comité o SST; sus **compromisos** del plan de acción también son reservados; **no van al paquete de
+  auditoría**. Un usuario con rol «comité» **sin comités marcados ya no entra** a Convivencia (márcale «Convivencia» en
+  Usuarios a quien sí debe entrar).
+- **Contacto de emergencia sin usuario**: sigue sirviendo para la ambulancia, pero con tope (15 consultas y 6 cédulas que no
+  existen cada 10 minutos): ya no se pueden barrer cédulas para sacar RH y EPS.
+- Un usuario «consulta» que crea un reporte o una inducción pasa por la misma limpieza que quien no tiene usuario.
+- Firma de actas con enlace: no en actas cerradas; sin cédula en la lista hay que escribir el nombre igual; máximo 60.
+- **Claves con «pimienta»** (HMAC con un secreto del servidor): si alguien se lleva la hoja Usuarios no puede probar claves.
+  Las viejas siguen sirviendo y se cambian solas al entrar.
+- Comparaciones en tiempo constante en enlaces, sellos, firmas del proveedor y códigos; códigos y claves con aleatorio
+  criptográfico; tope de intentos al código de administrador; la cuenta se bloquea con 10 fallos (antes 20).
+- **La licencia también se cumple en el servidor**: a los 60 días de vencida queda en solo lectura (antes solo en el navegador).
+- El sello de una firma ya no se puede trasladar a otro registro (permisos, ATS, EPP, asistencia, personal).
+- **CSV sin fórmulas** (=, +, −, @) en todas las descargas.
+- Paquete del cliente, carpeta de auditoría y exportación ya no frenan la operación (salieron del candado); el portal del
+  contratista y la vigilancia escriben con candado; la bitácora se rota con candado y el archivo queda protegido.
+- La vigilancia solo consulta servidores de Apps Script (antes cualquier https) y escribe solo si algo cambió.
+- Un .zip con conceptos médicos nunca queda con enlace público.
+- Respaldo semanal a una **carpeta de Drive de otra cuenta** (propiedad RESPALDO_CARPETA) en vez del correo.
+- Hábeas data: no se marca respondida sin anotar cómo se verificó la identidad; «vencida» solo si tiene fecha.
+
+**Campo**
+- **Investigación: la firma del responsable del informe ahora sí se guarda.**
+- **No se cierra un accidente con acciones vencidas** (la revisión nunca bloqueaba).
+- FURAT sin señal: los datos van dentro del reporte y avisa que el PDF se sube después.
+- **Permisos: ampliar, suspender, reanudar y entregar turno funcionan sin señal** (quedan en cola). La **entrega de turno
+  lleva la firma de quien entrega y de quien recibe**. «✓ Todo cumple» se puede apagar por empresa (Configurar empresa).
+- Espacio confinado no abre sin lecturas de gases aunque falte el dato; trabajo en caliente ya no se confunde con confinado.
+- ATS: primero escribe y después borra (no se pierde con un corte); varios guardados sin señal ya no chocan; quien llega
+  tarde también debe estar habilitado; sus firmas no se pierden si el envío falla; «hasta» no puede ser antes de «desde».
+- **MEDEVAC**: los números #888, #322, *123 funcionan y se separan varios números; el hospital, la ambulancia y la ARL de cada
+  sede quedan en el celular para verlos sin señal; no queda a la vista la ficha de otra persona.
+- Costo del accidente: se recalcula al cambiar los días; inspecciones: el botón no queda bloqueado si algo falla y el
+  botiquín vencido cuenta aunque no se escriba la cantidad; preoperacional: no deja «Sí, se puede usar» con puntos en «Malo».
+
+**Cifras y norma**
+- **Severidad**: un accidente nuevo cuenta aunque la persona tuviera ausencias viejas. El informe mensual da **los mismos días
+  perdidos que Indicadores** (prórrogas y 6.000 por AT mortal), corta el mes en su último día real y en hora de Colombia.
+- **Convivencia mensual** (Res. 3461 de 2025) en el plan sugerido, el normograma y las alertas; 2 representantes por parte
+  solo con **más** de 20 trabajadores; los invitados no cuentan para el quórum; el periodo dura 2 años exactos; actas de 100 en adelante.
+- **Decreto 1040 de 2026** en la matriz legal base y en el plan sugerido (política, protocolo y capacitación contra el acoso).
+- Estándares 0312: un documento del kit con la revisión vencida ya no da «cumple»; la evidencia a mano necesita estado y
+  justificación; lo reservado de salud no baja el porcentaje de quien no lo ve. Autoevaluación sugerida en diciembre.
+- Normograma: sin exámenes no es «ok»; los indicadores no cambian con el buscador. Proveedores: puntaje con un decimal y
+  NIT completo. Presupuesto: gasto sin presupuesto se marca. Frases de indicadores con buena concordancia.
+
+**Pantallas y accesibilidad**
+- Diálogos: Enter sobre «Cancelar» cancela; Escape cierra solo el de encima.
+- Los formularios preguntan antes de descartar lo escrito y ofrecen **enviar lo pendiente** en un toque.
+- Validaciones: NIT con dígito de verificación, CE / PPT / pasaporte con letras, cédulas de 5 dígitos, correos mal escritos.
+- Importar desde Excel: documentos extranjeros y botón para **detener** una carga grande.
+- Lector de PDF: hasta 40 páginas en el informe de la IPS; las marcas del FURAT solo en el FURAT (menos memoria); un «m10» o
+  un código de formato ya no bloquean un certificado de aptitud limpio.
+- Verificar QR: dice «auténtico pero VENCIDO»; auditor: el enlace no queda en la barra; portal del contratista: no se cuelga
+  y achica las fotos grandes; estado: espacio usado en el celular; pantalla de planta: se apaga si revocan el enlace.
+- El celular descarga el sitio de a 5 archivos; el sitio del cliente ya no pide los archivos del proveedor.
+- **Errores de los celulares, anónimos, llegan a la consola del proveedor** (solo mensaje, página y versión).
+
+## v189 — Tablero con gráficas, arranque rápido de empresa nueva y ayuda con IA para redactar
+
+- **Tablero de la gerencia con gráficas**: accidentes de trabajo de los últimos 12 meses, avance del plan de acción
+  (cerradas, abiertas a tiempo, vencidas) y lo vencido hoy por tema (acciones, exámenes, EPP, contratistas, vehículos).
+  Cada gráfica lleva al módulo. Sin librerías: se ven sin conexión y se imprimen.
+- **Por dónde iniciar → Arranque rápido** (empresa nueva): cuántas horas faltan, el perfil de la empresa en 2 minutos sin
+  salir de la página, pegar el personal y la lista de lo que conviene tener a mano. Cada paso dice cuánto toma.
+- **Ayuda con IA para redactar** (opcional): en el reporte y en la investigación aparecen «✨ Mejorar la redacción»,
+  «✨ Sugerir causas» y «✨ Sugerir acciones». La sugerencia se muestra y tú decides si la usas. Se activa en
+  Usuarios con una clave de API de Anthropic (el costo lo cobra Anthropic; tope de 400 ayudas al mes). Antes de enviar
+  se tapan cédulas, teléfonos y correos; nunca se usa en salud. **Requiere volver a desplegar el servidor.**
+
+## v188 — FURAT de Colmena: la descripción completa
+
+- En el FURAT de **Colmena Seguros** la descripción trae pegado el aviso telefónico (teléfono, cargo, correo…). Ahora se
+  toma el relato que sigue a «descripción evento» y no el teléfono ni la cédula.
+
+## v187 — El FURAT se lee como está hecho: solo lo marcado, nada de más
+
+- Probado con FURAT reales de **ARL SURA** y **Colmena Seguros**. Cada dato se toma de **debajo de su rótulo, en su
+  columna** (primer y segundo apellido, nombres, número de identificación, cargo, fecha y hora, sitio y municipio del
+  accidente, descripción, testigos). Ya no se mezclan rótulos con datos (antes salía «Personas que presenciaron…»).
+- En los FURAT con **círculos para marcar** (SURA) se mira cuál está marcado: parte del cuerpo, tipo de lesión, agente,
+  mecanismo, sitio, dentro/fuera de la empresa y **¿causó la muerte?**. Antes tomaba la primera opción de cada lista y
+  marcaba «grave» y «mortal» solo porque las palabras aparecían en el formato.
+- Las opciones del FURAT se pasan a las listas del portal (p. ej. «Golpes por o contra objetos» → «Pisadas, choques o golpes»).
+- Si el FURAT no trae algo, queda vacío: **nunca se inventa**. Los testigos solo si dice que hubo.
+- En el **accidente de trabajo** el paso «Evidencias y qué se hizo» ya no pide plan de acción ni consecuencias (van en la
+  investigación) y la acción inmediata es opcional.
+
+## v186 — El FURAT en PDF ahora sí trae los datos · Reuniones con acta y firmas
+
+- **Lectura del FURAT (y de cualquier PDF)**: lee también los **campos rellenables** del formulario (los FURAT de las ARL
+  traen el dato en el campo, no en el texto) y empareja las **cuadrículas «rótulo arriba, dato abajo»** (primer apellido,
+  segundo apellido, nombres, cédula, cargo, fecha, hora, municipio…). Además lee los **testigos**.
+- Al subir el FURAT aparece arriba del formulario **«Esto encontré en el PDF»**: qué datos trajo y cuáles no encontró.
+  Si el PDF es una imagen escaneada, lo dice claro (no tiene texto que leer).
+- **Nuevo: Reuniones** (Comités → Reuniones): cualquier reunión que no sea de un comité, con tema, asistentes (se buscan en
+  el personal o se escriben), orden del día, desarrollo, compromisos (van al plan de acción), **la firma de cada asistente**
+  en el celular o con el **enlace/QR** para firmar sin usuario, y el **acta en PDF** con la asistencia firmada.
+- En las actas de los comités también se puede **agregar asistentes** (invitados) a la lista.
+
+## v185 — Investigación de accidentes con todas las preguntas del formato y PDF uniforme
+
+- **Error corregido (importante)**: desde la v181, al guardar una investigación se perdían los datos del FURAT (persona, accidente, testigos, responsable), porque el lector del FURAT en PDF tenía el mismo nombre interno que el que lee el formulario. Ya no. Las investigaciones guardadas entre la v181 y la v184 pueden tener esa parte vacía: ábrelas y vuelve a llenarla (o súbele el FURAT en PDF). Se agregó una prueba que revisa todas las páginas para que no vuelva a pasar.
+- **Las mismas preguntas del formato SSTA-F-008**:
+  - 0. Evento ocurrido: laboral o **ambiental**, con sus 10 opciones (derrame, incendio, contaminación de fuentes hídricas, emisión de gases…).
+  - I. Persona: además, **fax**, **escolaridad** y **código de la ocupación habitual**.
+  - II. Accidente: **sitio específico** (dónde exactamente).
+  - III. Testigos: **firma** de cada testigo.
+  - IV. Responsable del informe: **firma**.
+  - IX. Participantes: **ciudad y hora** de cada uno, con su firma.
+  - **Representante legal** (nombre, cédula y firma) y **profesional en SST** (nombre, cédula, licencia, expedida por y firma).
+- **PDF**: todas esas firmas salen en el formato, con el mismo encabezado, secciones y pie de los demás documentos del portal.
+- **Impresión**: ya no sale una hoja en blanco al final de los formatos (era el espacio de la barra de abajo de la pantalla).
+- Solo cambia el sitio; el servidor no cambia.
+
+## v184 — Accidentes: siempre se pueden registrar, historial de accidentalidad y costo de cada accidente
+
+- **El accidente de trabajo siempre aparece para SST y el administrador**, aunque la empresa lo haya quitado de los tipos de reporte de quien reporta sin usuario (por eso no salía la opción).
+- **Historial de accidentalidad** (Reportes → «Historial de accidentes»), como la hoja «Detalle ATEL»:
+  - Por año: cuántos accidentes, cuántos con tiempo perdido, días de incapacidad, **costo total** y cuántos están investigados.
+  - Lo que más se repite: parte del cuerpo, mecanismo, agente y cargos.
+  - Cada accidente con el trabajador, tipo (con o sin tiempo perdido, mortal), días, lesión, parte del cuerpo, mecanismo y su costo.
+  - **Descargar «Detalle ATEL» (Excel)** con las mismas columnas del formato: nombre, cédula, edad (rango), sexo, escolaridad, vinculación, tipo, fecha, días, descripción, municipio, departamento, sitio, cliente, lesión, parte, agente, mecanismo, factores personales y de trabajo, actos y condiciones, y costo.
+- **Costo del accidente** (en cada accidente), como la hoja «Costo Accidentalidad»: salario y prestaciones → valor del día → ausentismo; tiempo de otras personas (proceso, paro, gestión humana, SST, seguimiento, plan de acción) = horas × personas × valor hora; materiales, maquinaria, equipos, daños a terceros y pérdidas al ambiente; menos el reembolso de incapacidades = pérdida total. El salario se toma de la investigación (FURAT). Sin diagnóstico.
+  - Nota: en el Excel, el «Total salario tiempo perdido» multiplica solo personas × valor hora (no usa las horas) y el total no suma «Pérdidas al ambiente». El portal usa horas × personas × valor hora y suma todo.
+- **Escolaridad** en los datos del accidentado (investigación), para el Detalle ATEL.
+- Solo cambia el sitio; el servidor no cambia.
+
+## v183 — Inicio más tranquilo: «Empezar el día» rediseñado
+
+- La tarjeta «Empezar el día» se ve como el resto del portal: el saludo, «Esto es lo que tienes para hoy y esta semana. Vamos de a una.», cuadritos por tema (número grande, nombre y «atrasadas» en ámbar, sin rojo que alarme) y **un solo botón grande** «Empezar por lo más urgente» que dice qué es. «o ver todo el menú» queda como enlace discreto.
+- Los botones quedaron bien hechos (antes salían sin estilo, con subrayado).
+- El calendario ya no repite debajo la lista de «Próximos 7 días» (era la misma de «Para hoy y esta semana»): se toca un día para ver qué hay.
+- Solo cambia el sitio; el servidor no cambia.
+
+## v182 — Empezar el día, asistentes paso a paso, cruce al investigar, indicadores que hablan, paquete de auditoría y fotos con fecha y GPS
+
+- **Empezar el día**: al entrar, «Buenos días, Carlos. Hoy y esta semana tienes: 3 inspecciones · 1 por firmar · 2 acciones del plan…» (agrupado y con lo vencido en rojo) y un solo botón: **«Empezar con lo más urgente»** (abre lo vencido más antiguo o lo que vence primero). «Ver todo el menú» baja al menú. Respeta el rol y «Lo mío».
+- **Asistentes paso a paso** («Paso 2 de 5», con Atrás y Siguiente; «Ver todo junto» deja el formulario completo y el portal lo recuerda):
+  - *Accidente e incidente*: ¿qué pasó? → ¿quién? → ¿dónde y cuándo? → evidencias y qué se hizo → quién reporta.
+  - *Permisos de trabajo* (los cinco): tipo de trabajo → personas → peligros y verificación → controles y EPP → firmas. Al cerrar un permiso se ve completo.
+  - *Entrega de EPP*: ¿a quién? → qué se entrega y tallas → firma.
+  - Si al guardar falta algo de otro paso, el asistente va a ese paso.
+- **Cruce al investigar un accidente** («¿Estaba todo en regla antes del accidente?»): a la fecha del accidente revisa si estaba en Personal habilitado, el concepto médico, la inducción, la seguridad social, los cursos del trabajo que hacía (alturas, confinados, eléctrico, caliente, izaje: los detecta en la descripción), una restricción médica y el último EPP entregado. «Pasar esto al análisis» lo escribe en la investigación.
+- **Indicadores que hablan**: arriba de los indicadores, frases como «Tu frecuencia de accidentalidad está 18 % por debajo del mismo mes del año pasado», «Llevas 45 días sin accidentes de trabajo», «Hay 3 acciones del plan vencidas».
+- **Informe del mes con su valor**: «Cómo vamos frente al mes pasado» (inspecciones, reportes, acciones cerradas, EPP, charlas, accidentes, días perdidos), también en el PDF, y «Copiar el resumen para el gerente» (listo para correo o WhatsApp).
+- **Paquete de auditoría con un clic** (Auditorías): todos los soportes de un periodo en un .zip —una hoja de Excel por registro (accidentes, plan de acción, inspecciones, preoperacionales, actas, auditorías, inducciones, EPP, simulacros, revisión por la dirección, gestión del cambio, mediciones) y lo vigente (política, matriz legal, peligros, listado maestro, plan anual)— con un LEEME de resumen. Sin datos de salud de las personas.
+- **Fotos con fecha, hora y GPS**: cada foto de evidencia (reportes, inspecciones, preoperacionales, plan de acción…) lleva impresas abajo la fecha y la hora y, si la persona da permiso, la ubicación. Las PQRS (pueden ser anónimas) no llevan ubicación.
+- Solo cambia el sitio; el servidor no cambia.
+
+## v181 — Accidentes e investigación a la vista, y el FURAT en PDF
+
+- **Tarjeta «Accidentes e investigación» en Gestión** (antes solo se llegaba desde «Reportar»): abre la lista de accidentes e incidentes con el estado de su investigación y el plazo de 15 días.
+- **Investigaciones**: arriba, «🚑 Registrar un accidente», «📄 Registrar desde el FURAT (PDF)» y «Registrar un incidente». Luego se toca el accidente y se llena la investigación.
+- **FURAT en PDF**:
+  - *Registrar desde el FURAT*: lee el radicado, la fecha de radicación, el accidentado (nombre completo, cédula, cargo), la fecha, hora y lugar, la descripción, la parte del cuerpo, el tipo de lesión, el mecanismo y el agente. Llena el reporte para revisarlo; al enviarlo, el FURAT queda como radicado y el PDF adjunto al accidente.
+  - *Subir el FURAT a un accidente ya registrado* (tarjeta «Reporte a la ARL e incapacidad»): toma el radicado y la fecha, completa lo que falte del lesionado y adjunta el PDF.
+- Solo cambia el sitio; el servidor no cambia.
+
+## v180 — Salud desde la IPS, MEDEVAC por situación, firmas en el portal, matriz legal con normograma y cumplir sin entrar
+
+- **Salud**
+  - **Condiciones de salud desde el PDF de la IPS** (pestaña «Condiciones de salud» → «📄 Leer el informe de la IPS»): trae año, IPS, evaluados, edad promedio, hombres y mujeres, % de fumadores, sedentarismo, sobrepeso y alcohol, hallazgos y recomendaciones. El PDF queda adjunto al diagnóstico del año. Quita líneas con números de documento (el informe es agregado).
+  - **Examen en PDF: el nombre completo** (también cuando la IPS lo parte en «Nombres» y «Apellidos» o en primer/segundo nombre y apellido). Si en el personal estaba con menos nombres, se completa.
+  - **Restricciones y recomendaciones van en campos distintos** (al leer el PDF, en el formulario y en las fichas).
+  - **Vigilancia (PVE/SVE) sale de Gestión de la salud**: ya tiene su apartado (pve.html).
+- **Emergencias**
+  - **MEDEVAC está dentro de Emergencias** (pestaña «🚑 MEDEVAC») y sigue abriendo sin usuario desde el inicio.
+  - **Primero pregunta qué está pasando**: caída de altura, sangrado, quemadura, choque eléctrico, químicos, desmayo, dolor en el pecho, convulsión, espacio confinado, atrapamiento en máquina, fractura, picaduras u otra. Muestra los pasos de primer respondiente de esa situación y luego los pasos que siempre van.
+- **Accidente de trabajo con entrada propia**: «🚑 Registrar un accidente de trabajo» en Reportes y «Accidente de trabajo» en el inicio (abre el reporte ya en esa clase).
+- **Tablero de gerencia sin el reporte anual de estándares mínimos**; se abre desde Auditorías.
+- **Firmas en el portal**: los documentos del kit (designación, roles, procedimientos…) se firman con «✍️ Firmar»: elaboró, revisó y aprobó. Las firmas salen en el PDF y el Word. Las demás políticas también se firman.
+- **Normograma unido a la matriz legal**: Documentos → Matriz legal → vista «Normograma (con evidencias)». La página vieja abre ahí.
+- **Cumplir sin entrar a cada cosa**
+  - En «Para hoy y esta semana», las revisiones anuales (política, normas, documentos, programas, plan de emergencias) se marcan con «✓ Revisada», y en los reintegros se marca «✓ Comunicado hoy».
+  - En el plan anual, «✓ Marcar como hechas» lo del mes.
+  - En la matriz legal, «✓ Evaluar varias a la vez».
+- **Responsable del SG-SST (estándar 1.1.1)** en Documental → Política y objetivos: persona designada, designación por escrito (firmada), formación, licencia en SST (vence a los 10 años) y curso de 50 horas con su actualización, según lo que exige la Res. 0312 para 7, 21 o 60 estándares.
+- **Más políticas**: alcohol, drogas y tabaco; seguridad vial; desconexión laboral; ambiental; calidad; uso de EPP u otra. Cada una tiene plantilla, firma y divulgación, y queda en el listado maestro.
+- **Documentos para los trabajadores** (docs-trabajadores.html, desde el inicio, con la clave del portal y sin usuario): la política de SST con sus objetivos, las demás políticas y lo que decidió la última revisión por la dirección.
+- **Al entrar ya no sale el bloque «Lo tuyo»**.
+- **Servidor**: hay que volver a publicar Portal-SSTA.gs para que «Documentos para los trabajadores» traiga los datos (acción `documentosTrabajadores`). Todo lo demás funciona sin cambiar el servidor.
+
+## v179 — Los datos se cruzan: lo que está en la matriz no se vuelve a pedir; más elementos en la dotación
+
+- **Peligros del cargo, desde la matriz de peligros.** En la *matriz de EPP por cargo* (Entrega de EPP) y en el *profesiograma* (Salud), al escribir el cargo los peligros se llenan solos con los de la matriz de peligros (columna «Cargos expuestos», también los marcados «Todos»; si ningún peligro nombra el cargo, los busca por proceso o actividad). Dice de dónde salieron; si escribes encima, se respeta lo tuyo. Si el cargo no está en la matriz, avisa que lo agregues allá.
+- **El área del cargo** en la matriz de EPP sale del profesiograma.
+- Un solo cálculo para todo el portal (`DatosCruzados` en common.js): las siguientes pantallas que pidan peligros del cargo usan el mismo.
+- **Dotación: «+ Agregar elemento»** con su talla (gorra, camiseta polo, botas de caucho… o lo que escribas). Los elementos que la empresa ya entregó antes aparecen solos en la lista de la siguiente entrega.
+- Solo cambia el sitio; el servidor no cambia.
+
+## v178 — Certificado de aptitud adjunto a la persona y eliminar varias actividades del plan anual
+
+- **Salud → «Leer exámenes (PDF)»**: si el PDF es el **certificado de aptitud sin diagnóstico**, queda **adjunto al examen de la persona** (en Drive; solo SST y el administrador lo pueden abrir). Se ve en la ficha de la persona («certificado adjunto») y al abrir el examen. Si el PDF trae diagnóstico, el portal lo detecta y **no lo adjunta** (Res. 1843 de 2025, art. 30: la empresa solo recibe el concepto).
+- **Plan anual de trabajo → «Eliminar varias»**: se tocan las actividades que sobran (o «Marcar todas las visibles», sirve con el filtro por mes), «Eliminar marcadas» y confirmar. El plan anterior queda en el historial de cambios.
+- Solo cambia el sitio; el servidor no cambia.
+
+## v177 — El examen en PDF crea a la persona y trae todo lo que dice
+
+- **Salud → «Leer exámenes (PDF)»** ahora trae del examen: tipo de evaluación, fecha, concepto, IPS o médico, próximo examen, **todas las restricciones y todas las recomendaciones** (también cuando vienen como título en mayúsculas sin «:»), si son temporales y hasta cuándo («por 3 meses» se calcula), **para qué trabajos queda restringido** (alturas, cargas, confinados, eléctrico…), las **pruebas realizadas** (audiometría, visiometría, espirometría…) y a qué **programa de vigilancia** ingresa. Nunca el diagnóstico.
+- **Si la persona no está en el personal, se crea desde el examen** (nombre, tipo y número de documento, cargo; se pueden corregir antes de guardar).
+- **El examen queda en la persona**: al guardar en lote pasa lo mismo que a mano (antes no): el concepto y las restricciones quedan en Personal habilitado y en su ficha, y los permisos lo tienen en cuenta.
+- Solo cambia el sitio; el servidor no cambia.
+
+## v176 — Leer exámenes en PDF, seleccionar y eliminar en todas las listas, calendario ordenado
+
+- **Salud → Exámenes → «Leer exámenes (PDF)»**: se eligen uno o varios PDF de la IPS y el portal lee de cada uno a quién pertenece (por la cédula del personal), la fecha, el tipo, el concepto, las restricciones para el trabajo, si son temporales, la IPS y el próximo examen. Se revisa y se guardan todos de una vez, asignados a su trabajador. **Nunca toma el diagnóstico** (descarta las líneas con códigos CIE-10 o «diagnóstico») y **el PDF no se guarda**: se lee en el equipo. Los PDF escaneados (sin texto) se registran a mano.
+- **Seleccionar varios y eliminar en todas las listas** de registros (antes solo en 4): «Seleccionar para eliminar», tocar los que sobran, «Eliminar». Va a la Papelera (30 días) y se puede deshacer. Solo Administrador y SST.
+- **Calendario**: los días quedan dentro de la tarjeta y alineados (antes se salían a la derecha y el «hoy» salía redondo), el botón «+ Tarea» es el mismo del resto del portal y se quitó **«Cronograma del mes»**.
+- Solo cambia el sitio; el servidor no cambia.
+
+## v175 — Para vender: el código del proveedor fuera del público, licencia con solo lectura, Micro 7 y Decreto 1040
+
+- **Lo del proveedor ya no se publica**: el servidor (`Portal-SSTA.gs`), el configurador, la consola, el panel del asesor y el instalador quedan solo en el repositorio privado. Se abren en el computador con `node herramientas/proveedor.js` (consola) o `… configurar` / `… instalar`. La publicación automática los **borra** del sitio público.
+- **Licencia firmada y activa** (llave pública en `licencia.js`; la privada fuera del proyecto). Si vence: 60 días igual, con aviso al administrador; después, **solo lectura** (se ve y descarga todo, y se pueden seguir reportando accidentes y recibiendo quejas). Contrato (cláusulas tercera y séptima) y condiciones de licencia actualizados.
+- **Plan Micro 7**: para empresas de hasta 10 trabajadores (7 estándares): 8 módulos (plan anual, peligros, personal, capacitación, inspecciones, EPP, reportes y convivencia). Precio en `comercial/PRECIOS.md`.
+- **Decreto 1040 de 2026** (Convivencia → pestaña «Decreto 1040»): requisitos del año (política participativa con cero tolerancia, protocolo, canales confidenciales, responsables, reglamento y contratos, socialización, capacitación anual, estadística), plantillas en PDF de la **política** y del **protocolo con la ruta**; en cada queja, **medidas de protección** (en acoso sexual, aviso del plazo de 5 días hábiles) y **6 meses de protección contra represalias**; vínculo de quien presenta la queja (trabajador, contratista, aprendiz…).
+- `comercial/GUION-INSTALACION.md`: guion de la videollamada de 45 minutos y del video sobre la pantalla «no es seguro» de Google.
+- **Servidor**: hay que actualizarlo (Decreto 1040).
+
+## v174 — Ajustes pedidos: Gestión con la semana y el calendario, personal sin mezclas y más
+
+- **Guía flotante como chat**: al abrirla saluda y pregunta en qué te ayuda; la conversación queda en burbujas.
+- **Enlaces para auditores**: pasaron de Usuarios a **Auditorías**. **Corrección**: el auditor ya no necesita la clave del portal (antes se la pedía y la rechazaba); entra solo con su enlace.
+- **Papelera**: el texto ya no sale una letra por renglón.
+- **Avisos por correo**: cada rol puede tener **varios correos adicionales** (gerente, correo del COPASST…) que reciben el resumen de ese rol.
+- **Subir la firma**: en cada recuadro de firma, «📷 Subir firma» (foto o escaneo; se limpia el fondo).
+- **Listado maestro de documentos desde Excel** (Documental): con la plantilla o con el formato propio (empareja las columnas por su nombre).
+- **Gestión**: «Hoy» y «Lo mío hoy» se unen en **Para hoy y esta semana** (Hoy · Esta semana · Más adelante · Atrasado), **al lado del calendario**.
+- **Calendario con tareas**: «+ Tarea» con día, hora y recordatorio (el mismo día, 1, 3 o 7 días antes). Llegan en el correo diario y, con el portal abierto, avisa a la hora. «✓ Hecha» la cierra.
+- **Personal sin mezclas**: las sugerencias de nombres salen solo de Personal habilitado (antes mezclaban la base del anexo de permisos). Lo que llega de otros módulos (inducción, anexo, portal del contratista) queda **por revisar** aparte, con «Incluir» o «No es del personal», y no llena los pendientes.
+- **Seguridad social del mes para todos**: una sola vez para todo el personal propio.
+- Personal habilitado: sin «Traer de la base del anexo»; **tipo de documento** (CC, TI, CE, PPT, PEP, pasaporte).
+- Dotación de la brigada: sin «vence» (se controla con la revisión y el estado).
+- «Empezar con un cliente nuevo» ahora es **Por dónde iniciar**, sin la fase de instalar el portal.
+- **Servidor**: hay que actualizarlo (auditor sin clave, tareas, correos por rol, personas por revisar).
+
 ## v173 — La guía flotando en cada pantalla y lo que no supo responder
 
 - **Guía flotante**: un botón «?» abajo a la derecha en cada pantalla abre «Pregúntale a la guía» sin salir de lo que se está haciendo.
