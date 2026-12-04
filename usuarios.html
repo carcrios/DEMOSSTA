@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'sha256-JbbdBlalUVYYDw2AVMkw78VSliAKFJ4znH1TW4vvJOc='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.googleusercontent.com https://drive.google.com; font-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; media-src 'self' data: blob:; worker-src 'self'; frame-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; manifest-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'sha256-9WsJEBXYgk1oQPUKijlqGhQx2scZEsl4QAN7MbLCJKQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.googleusercontent.com https://drive.google.com; font-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; media-src 'self' data: blob:; worker-src 'self'; frame-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; manifest-src 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#151b24">
 <title>Usuarios y respaldo · Portal SSTA</title>
@@ -41,8 +41,9 @@ code{background:var(--bg);border-radius:var(--r-xs);padding:1px 5px;font-size:va
   <div id="avisoSrv"></div>
   <div id="panel"><div class="empty">Cargando…</div></div>
   <div class="card" id="cardRespaldo" hidden></div>
-  <div class="card" id="cardAuditor" hidden></div>
   <div class="card" id="cardAvisos" hidden></div>
+  <div class="card" id="cardIA" hidden></div>
+  <div class="card" id="cardTg" hidden></div>
   <div class="card">
     <h2>Qué puede hacer cada rol</h2>
     <p class="ayuda">Sin usuario solo se hacen <b>los preoperacionales y los reportes</b> (evento, PQRS y «¿Qué peligros ves?»). Todo lo demás, incluidos los permisos de trabajo, el ATS, las charlas, la inspección de EPP y el personal autorizado, está en el <b>Sistema de gestión</b>: pide entrar y cada rol ve solo sus módulos (el Supervisor siempre tiene lo de la obra):</p>
@@ -55,7 +56,7 @@ code{background:var(--bg);border-radius:var(--r-xs);padding:1px 5px;font-size:va
     </table>
     <p class="ayuda mt-8">Para darle o quitarle módulos a un rol se cambia <code>acceso</code> en empresa.js (ver la guía de instalación). Las claves de las personas no se guardan en ninguna parte: ni el administrador las puede ver.</p>
   </div>
-  <div class="version-portal">Portal SSTA · versión v173</div>
+  <div class="version-portal">Portal SSTA · versión v192</div>
 </div>
 </div>
 <script src="dialogo.js"></script>
@@ -108,7 +109,7 @@ async function cargar(){
   if (yo.rol !== 'admin') { $('panel').innerHTML = '<div class="aviso info">Entraste como <b>' + esc(yo.nombre) + '</b> (' + esc(ROLES[yo.rol] || yo.rol) + '). Solo un administrador maneja los usuarios.</div>'; if (yo.rol === 'sst') cargarRespaldo(); return; }
   const j = await SGSST.consultar({ action: 'usuarios' });
   if (!j.ok) { $('panel').innerHTML = '<div class="aviso">' + esc(j.error || 'No se pudo cargar') + '</div>'; return; }
-  usuarios = j.usuarios; pintarUsuarios(); cargarRespaldo(); cargarAuditores();
+  usuarios = j.usuarios; pintarUsuarios(); cargarRespaldo(); pintarIA(); pintarTg();
 }
 
 /* ── Activar los usuarios (o recuperar el administrador) con el código del Apps Script ── */
@@ -177,6 +178,7 @@ function editar(u){
     '<div class="field"><label>Nombre completo *</label><input type="text" id="uN" value="' + esc(u.nombre || '') + '"></div>' +
     '<div class="grid2"><div class="field"><label>Cédula</label><input type="text" id="uC" inputmode="numeric" value="' + esc(u.cedula || '') + '"></div><div class="field"><label>Cargo</label><input type="text" id="uCa" value="' + esc(u.cargo || '') + '"></div></div>' +
     '<div class="field"><label>Correo</label><input type="text" id="uM" inputmode="email" value="' + esc(u.correo || '') + '"></div>' +
+    '<div class="field"><label for="uSedes">Sedes u obras que ve (vacío = todas)</label><input type="text" id="uSedes" value="' + esc(u.sedes || '') + '" placeholder="Ej: Planta Soacha, Obra Chinchiná"><div class="ayuda">Separadas por coma. Solo para supervisores, comité y consulta: verá y cambiará solo lo de esas sedes (centro de costos, sede u obra). Admin y SST ven todo.</div></div>' +
     '<div class="field" id="uComF"><label>Comités a los que pertenece (rol Comité)</label><div class="chips">' + [['copasst', 'COPASST'], ['convivencia', 'Convivencia'], ['emergencias', 'Emergencias']].map(([k, t])=> '<label class="check"><input type="checkbox" data-com="' + k + '"' + (String(u.comites || '').split(',').indexOf(k) !== -1 ? ' checked' : '') + '> ' + t + '</label>').join('') + '</div><div class="ayuda">Solo quien es de Convivencia ve sus quejas, actas y buzón (Res. 3461 de 2025).</div></div>' +
     (nuevo ? '' : '<label class="check"><input type="checkbox" id="uA"' + (u.activo ? ' checked' : '') + '> Activo (si lo desactivas, sus sesiones se cierran de una vez)</label>') +
     (nuevo ? '<div class="aviso amar u-mt8">Al guardar se crea una <b>clave temporal</b>. Dásela a la persona: la primera vez que entre tendrá que cambiarla por una suya.</div>' :
@@ -185,7 +187,7 @@ function editar(u){
     '<button type="button" class="btn ghost" data-cerrar>Cancelar</button><div class="status-msg" id="uMsg"></div>', true);
   const v = (id)=> m.el.querySelector(id).value.trim(), msg = m.el.querySelector('#uMsg');
   const enviar = async (extra, okTxt)=>{
-    const body = Object.assign({ action: 'guardarUsuario', usuario: v('#uU').toLowerCase(), nombre: v('#uN'), rol: v('#uR'), cedula: v('#uC'), cargo: v('#uCa'), correo: v('#uM'), comites: [...m.el.querySelectorAll('[data-com]:checked')].map((c)=> c.dataset.com).join(','),
+    const body = Object.assign({ action: 'guardarUsuario', usuario: v('#uU').toLowerCase(), nombre: v('#uN'), rol: v('#uR'), cedula: v('#uC'), cargo: v('#uCa'), correo: v('#uM'), comites: [...m.el.querySelectorAll('[data-com]:checked')].map((c)=> c.dataset.com).join(','), sedes: v('#uSedes'),
       activo: nuevo ? true : m.el.querySelector('#uA').checked }, extra || {});
     if (!body.usuario || !body.nombre) { msg.textContent = 'Faltan el usuario y el nombre.'; return null; }
     msg.textContent = 'Guardando…';
@@ -221,6 +223,39 @@ function editar(u){
     if (m.el.querySelector('#uCerrar')) m.el.querySelector('#uCerrar').addEventListener('click', async ()=>{ if (await enviar({ cerrarSesiones: true }, '✓ Sus sesiones se cerraron: tendrá que volver a entrar.')) {} });
     m.el.querySelector('#uHist').addEventListener('click', ()=> UI.historial(u.usuario, 'Lo que ha hecho ' + u.nombre, { action: 'actividad', usuario: u.usuario }));
   }
+}
+
+/* ── v189: ayuda con IA para redactar (clave de API de Anthropic, la guarda el servidor) ── */
+async function pintarIA(){
+  const c = $('cardIA'); c.hidden = false; IA.olvidar(); const on = await IA.activa();
+  c.innerHTML = '<h2>✨ Ayuda con IA para redactar</h2><p class="ayuda">Agrega botones para mejorar la redacción de reportes e investigaciones y sugerir causas y acciones. ' +
+    'Usa Claude (Anthropic) con <b>tu</b> clave de API: el costo lo cobra Anthropic a tu cuenta (centavos por uso; tope de 400 ayudas al mes). Antes de enviar se tapan cédulas, teléfonos y correos; ' +
+    'nunca se usa en datos de salud. La sugerencia siempre se revisa antes de usarla.</p>' +
+    '<div class="aviso ' + (on ? 'ok' : 'info') + '">' + (on ? 'Activada.' : 'Desactivada.') + '</div>' +
+    '<div class="field"><label for="iaClave">Clave de API (empieza por sk-ant-)</label><input type="password" id="iaClave" autocomplete="off" placeholder="' + (on ? 'Pega otra para cambiarla' : 'sk-ant-…') + '"></div>' +
+    '<div class="fila-btn"><button type="button" class="btn amber" id="iaGuardar">Guardar clave</button>' + (on ? '<button type="button" class="btn ghost" id="iaQuitar">Desactivar</button>' : '') + '</div><div class="status" id="iaMsg"></div>';
+  const enviarClave = async (clave)=> { $('iaMsg').textContent = 'Guardando…'; let r; try { r = await SGSST.enviar({ action: 'iaClave', clave }, null, { sinCola: true });
+      } catch (e) { r = { ok: false, error: 'Sin señal.' }; }
+    if (!r.ok) { $('iaMsg').textContent = r.error || 'No se pudo.'; return; } UI.toast(r.activa ? 'Ayuda con IA activada.' : 'Ayuda con IA desactivada.'); pintarIA(); };
+  $('iaGuardar').addEventListener('click', ()=> { const k = $('iaClave').value.trim(); if (!k) { $('iaMsg').textContent = 'Pega la clave.'; return; } enviarClave(k); });
+  if ($('iaQuitar')) $('iaQuitar').addEventListener('click', ()=> enviarClave(''));
+}
+
+/* ── v191: avisos de lo crítico por Telegram (o webhook de Teams / otro) ── */
+function pintarTg(){
+  const c = $('cardTg'); c.hidden = false;
+  c.innerHTML = '<h2>Avisos inmediatos por Telegram</h2><p class="ayuda">En obra casi nadie mira el correo. Avisa al instante de un accidente de trabajo, un incidente grave o una queja ' +
+    'de convivencia (sin nombres ni contenido reservado) y cada mañana cuántos temas hay vencidos. Crea un bot con @BotFather, agrégalo a un grupo y pega aquí su token y el id del grupo. ' +
+    'También sirve un webhook https (Teams, Slack…). Un campo vacío conserva lo que ya estaba; para apagar los avisos deja los tres vacíos y guarda.</p>' +
+    '<div class="grid2"><div class="field"><label for="tgTok">Token del bot</label><input type="password" id="tgTok" autocomplete="off" placeholder="123456789:ABC…"></div>' +
+    '<div class="field"><label for="tgChat">Id del grupo o chat</label><input type="text" id="tgChat" placeholder="-1001234567890"></div></div>' +
+    '<div class="field"><label for="tgHook">Webhook (opcional)</label><input type="text" id="tgHook" placeholder="https://…"></div>' +
+    '<div class="fila-btn"><button type="button" class="btn amber" id="tgOk">Guardar</button><button type="button" class="btn ghost" id="tgProbar">Enviar una prueba</button></div><div class="status" id="tgMsg"></div>';
+  const env = async (o)=> { $('tgMsg').textContent = 'Enviando…'; let r; try { r = await SGSST.enviar(Object.assign({ action: 'avisosExternos' }, o), null, { sinCola: true });
+      } catch (e) { r = { ok: false, error: 'Sin señal.' }; }
+    $('tgMsg').textContent = r.ok ? (o.probar ? '✓ Prueba enviada: revisa el grupo.' : r.activos ? '✓ Avisos activados.' : 'Avisos desactivados.') : (r.error || 'No se pudo.'); };
+  $('tgOk').addEventListener('click', ()=> env({ token_tg: $('tgTok').value.trim(), chat: $('tgChat').value.trim(), webhook: $('tgHook').value.trim() }));
+  $('tgProbar').addEventListener('click', ()=> env({ probar: true }));
 }
 
 /* ── Respaldo ── */
@@ -271,39 +306,13 @@ async function cargarMisAvisos(){
     '<div class="field"><label for="avFrec">Cuándo</label><select id="avFrec">' + FREC.map(([k, t])=> '<option value="' + k + '"' + (j.pref.frec === k ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select></div>' +
     '<label style="display:flex;gap:8px;align-items:center;"><input type="checkbox" id="avFinde"' + (j.pref.finde ? ' checked' : '') + '> También sábados y domingos</label>' +
     '<button type="button" class="btn ghost u-mt8" id="avGuardar">Guardar</button><span class="status-msg" id="avMsg"></span>' +
-    (j.roles ? '<h3 class="u-mt10">Por rol (lo que reciben quienes no han elegido)</h3><div class="grid2">' + Object.keys(ROLES).map((r)=> '<div class="field"><label for="avR' + r + '">' + esc(ROLES[r]) + '</label><select id="avR' + r + '" data-rol="' + r + '">' + FREC.map(([k, t])=> '<option value="' + k + '"' + ((j.roles[r] || {}).frec === k || (!j.roles[r] && k === 'diario') ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select></div>').join('') + '</div><button type="button" class="btn ghost" id="avRoles">Guardar por rol</button><span class="status-msg" id="avRMsg"></span>' : '');
+    (j.roles ? '<h3 class="u-mt10">Por rol (lo que reciben quienes no han elegido)</h3><div class="grid2">' + Object.keys(ROLES).map((r)=> '<div class="field"><label for="avR' + r + '">' + esc(ROLES[r]) + '</label><select id="avR' + r + '" data-rol="' + r + '">' + FREC.map(([k, t])=> '<option value="' + k + '"' + ((j.roles[r] || {}).frec === k || (!j.roles[r] && k === 'diario') ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select>' +
+      '<input type="text" class="u-mt8" id="avC' + r + '" data-correos="' + r + '" aria-label="Correos adicionales para ' + esc(ROLES[r]) + '" placeholder="Correos que también reciben (separa con coma)" value="' + esc(((j.roles[r] || {}).correos || []).join(', ')) + '"></div>').join('') +
+      '</div><p class="ayuda">Los correos adicionales reciben el resumen de ese rol aunque no tengan usuario en el portal (por ejemplo, el gerente o el correo del COPASST).</p><button type="button" class="btn ghost" id="avRoles">Guardar por rol</button><span class="status-msg" id="avRMsg"></span>' : '');
   $('avGuardar').addEventListener('click', async ()=> { const r = await SGSST.enviar({ action: 'guardarMisAvisos', frec: $('avFrec').value, finde: $('avFinde').checked }, null, { sinCola: true }); $('avMsg').textContent = r.ok ? ' ✓ Guardado' : ' ' + (r.error || 'No se pudo'); });
-  if ($('avRoles')) $('avRoles').addEventListener('click', async ()=> { const roles = {}; c.querySelectorAll('[data-rol]').forEach((s)=> { roles[s.dataset.rol] = s.value; });
-    const r = await SGSST.enviar({ action: 'avisosPorRol', roles }, null, { sinCola: true }); $('avRMsg').textContent = r.ok ? ' ✓ Guardado' : ' ' + (r.error || 'No se pudo'); });
+  if ($('avRoles')) $('avRoles').addEventListener('click', async ()=> { const roles = {}; c.querySelectorAll('[data-rol]').forEach((s)=> { roles[s.dataset.rol] = s.value; }); const correos = {}; c.querySelectorAll('[data-correos]').forEach((s)=> { correos[s.dataset.correos] = s.value; });
+    const r = await SGSST.enviar({ action: 'avisosPorRol', roles, correos }, null, { sinCola: true }); $('avRMsg').textContent = r.ok ? ' ✓ Guardado' : ' ' + (r.error || 'No se pudo'); });
 }
-/* v162 · Enlaces para auditores: solo lectura, con vencimiento, módulos elegidos y registro de cada consulta. */
-const GRUPOS_AUD = [['personal', 'Personal y habilitación'], ['inspecciones', 'Inspecciones y equipos'], ['reportes', 'Reportes, investigaciones y acciones'], ['plan', 'Plan anual, indicadores y política'], ['peligros', 'Matriz de peligros y legal'],
-  ['comites', 'Comités y actas'], ['epp', 'EPP'], ['emergencias', 'Emergencias y simulacros'], ['documentos', 'Documentos'], ['auditorias', 'Auditorías y revisión'], ['contratistas', 'Contratistas y proveedores']];
-async function cargarAuditores(){
-  const c = $('cardAuditor'); let j; try { j = await SGSST.consultar({ action: 'enlacesAuditor' }); } catch (e) { return; } if (!j.ok) return;
-  c.hidden = false; const h = UI.hoy();
-  c.innerHTML = '<h2>🔎 Enlaces para auditores</h2><p class="ayuda">Para la ARL, el Ministerio, un cliente o un consultor: entran sin usuario, solo a <b>leer</b> lo que elijas, hasta la fecha que digas. Nunca ven salud ni convivencia. Cada consulta queda en la bitácora.</p>' +
-    '<div class="field"><label for="audNom">¿Quién audita?</label><input type="text" id="audNom" maxlength="80" placeholder="Ej.: ARL Positiva — Laura Gómez" data-no-ac></div>' +
-    '<div class="field"><label for="audDias">Disponible por</label><select id="audDias"><option value="3">3 días</option><option value="7" selected>7 días</option><option value="15">15 días</option><option value="30">30 días</option></select></div>' +
-    '<fieldset class="u-mt8"><legend class="etq-fija">Qué puede ver</legend>' + GRUPOS_AUD.map(([k, n])=> '<label style="display:flex;gap:8px;align-items:center;"><input type="checkbox" data-gaud="' + k + '"' + (['inspecciones', 'reportes', 'plan', 'peligros'].indexOf(k) !== -1 ? ' checked' : '') + '> ' + esc(n) + '</label>').join('') + '</fieldset>' +
-    '<button type="button" class="btn" id="audCrear">Crear enlace</button><div id="audNuevo"></div>' +
-    ((j.enlaces || []).length ? '<h3 class="u-mt10">Enlaces creados</h3><ul class="fx-l">' + j.enlaces.map((x)=> { const vivo = !x.revocado && x.vence >= h;
-      return '<li><b>' + esc(x.nombre) + '</b> <span class="chip ' + (vivo ? 'ok' : '') + '">' + (x.revocado ? 'Revocado' : vivo ? 'Hasta el ' + esc(UI.corta(x.vence)) : 'Venció') + '</span><br><small>' + esc((x.grupos || []).map((g)=> (GRUPOS_AUD.find((y)=> y[0] === g) || [g, g])[1]).join(' · ')) + '</small>' +
-        (vivo ? ' <button type="button" class="btn-mini" data-revocar="' + esc(x.id) + '">Revocar</button>' : '') + ' <a class="btn-mini" href="bitacora.html">Ver sus consultas</a></li>'; }).join('') + '</ul>' : '');
-  $('audCrear').addEventListener('click', async ()=> {
-    const grupos = [...c.querySelectorAll('[data-gaud]:checked')].map((x)=> x.dataset.gaud), nombre = $('audNom').value.trim();
-    if (nombre.length < 3 || !grupos.length) { UI.toast('Escribe quién audita y elige al menos un módulo.'); return; }
-    const r = await SGSST.enviar({ action: 'crearEnlaceAuditor', nombre, grupos, dias: $('audDias').value }, null, { sinCola: true });
-    if (!r.ok) { UI.toast(r.error || 'No se pudo.', 'mal'); return; }
-    const e = new URLSearchParams(location.search).get('e'), url = location.href.split(/[?#]/)[0].replace(/[^/]*$/, '') + 'auditor.html?' + (e ? 'e=' + encodeURIComponent(e) + '&' : '') + 'a=' + encodeURIComponent(r.token);
-    $('audNuevo').innerHTML = '<div class="aviso ok u-mt8"><b>Enlace listo</b> (solo se muestra esta vez):<code style="display:block;word-break:break-all;margin:6px 0;">' + esc(url) + '</code><button type="button" class="btn-mini" id="audCopiar">📋 Copiar</button> <a class="btn-mini" target="_blank" rel="noopener" href="https://wa.me/?text=' + encodeURIComponent('Enlace de consulta (solo lectura) de ' + (EMPRESA.nombre || '') + ': ' + url) + '">WhatsApp</a></div>';
-    $('audCopiar').addEventListener('click', async ()=> { try { await navigator.clipboard.writeText(url); $('audCopiar').textContent = '✓ Copiado'; } catch (x) {} });
-    setTimeout(cargarAuditoresLista, 100);
-  });
-  c.querySelectorAll('[data-revocar]').forEach((b)=> b.addEventListener('click', async ()=> { if (!await Dialogo.confirmar('¿Revocar este enlace? Deja de funcionar de inmediato.')) return;
-    const r = await SGSST.enviar({ action: 'revocarEnlaceAuditor', id: b.dataset.revocar }, null, { sinCola: true }); UI.toast(r.ok ? '✓ Revocado' : (r.error || 'No se pudo'), r.ok ? '' : 'mal'); cargarAuditores(); }));
-}
-function cargarAuditoresLista(){ const n = $('audNuevo') && $('audNuevo').innerHTML; cargarAuditores().then(()=> { if (n && $('audNuevo')) { $('audNuevo').innerHTML = n; const b = $('audCopiar'); if (b) b.addEventListener('click', async ()=> { try { await navigator.clipboard.writeText(b.previousElementSibling.textContent); b.textContent = '✓ Copiado'; } catch (x) {} }); } }); }
 cargar();
 </script>
 </body>

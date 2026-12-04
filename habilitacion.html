@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'sha256-1IDwn3pAyzq0UcywKJcpIwtRa81cjhAhLDoI10aUOzc='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.googleusercontent.com https://drive.google.com; font-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; media-src 'self' data: blob:; worker-src 'self'; frame-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; manifest-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'sha256-0VSKXw91V1OQKWnXF4iHHFh2biwmC3v077SjNFOttWs='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.googleusercontent.com https://drive.google.com; font-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; media-src 'self' data: blob:; worker-src 'self'; frame-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; manifest-src 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#151b24">
 <title>Personal habilitado · Portal SSTA</title>
@@ -24,6 +24,10 @@
 .acciones .btn{flex:1 1 calc(50% - 8px);min-width:150px;margin:0;min-height:44px;padding:10px 12px;font-size:var(--fs-base);}
 .acciones .btn.amber{flex-basis:100%;}
 .field .error-txt{font-size:var(--fs-menor);color:var(--mal);font-weight:600;margin-top:4px;}
+.rev-box summary{cursor:pointer;}
+.rev-item{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--n-100);}
+.rev-item div{flex:1 1 220px;min-width:0;}
+.rev-item small{display:block;color:var(--tenue);}
 </style>
 </head>
 <body>
@@ -43,10 +47,11 @@
     <button type="button" class="btn amber" id="btnNuevo">+ Agregar persona</button>
     <button type="button" class="btn ghost" id="btnTabla">Escribir en una tabla</button>
     <button type="button" class="btn ghost" id="btnExcel">⬆️ Cargar desde Excel</button>
-    <button type="button" class="btn ghost" id="btnImportar">⬇️ Traer de la base del anexo</button>
+    <button type="button" class="btn ghost" id="btnPila">Seguridad social del mes (para todos)</button>
     <button type="button" class="btn ghost" id="btnPdf">🖨️ PDF: estado del personal</button>
     <button type="button" class="btn ghost" id="btnMaestro" hidden>⬇️ Maestro de personas (CSV para nómina o PILA)</button>
   </div>
+  <div id="porRevisar"></div>
   <div class="kpis" id="kpis"></div>
   <div class="tabs" id="tabs">
     <button type="button" class="on" data-tab="todos">Todos <span class="n" id="nTodos">0</span></button>
@@ -58,7 +63,7 @@
   <input type="search" class="buscar" id="buscar" placeholder="Buscar por nombre, cédula, cargo, área o empresa">
   <div class="sel-barra" id="selBarra"></div>
   <div id="lista"><div class="empty">Cargando…</div></div>
-  <div class="version-portal">Portal SSTA · versión v173</div>
+  <div class="version-portal">Portal SSTA · versión v192</div>
 </div>
 
 <!-- ═══════ FICHA ═══════ -->
@@ -71,9 +76,10 @@
   </div>
   <div class="card">
     <h2>Datos</h2>
-    <div class="field"><label for="inNombre">Nombre completo *</label><input type="text" id="inNombre" placeholder="Escribe para buscar en la base"></div>
+    <div class="field"><label for="inNombre">Nombre completo *</label><input type="text" id="inNombre" placeholder="Nombre y apellidos"></div>
     <div class="grid2">
-      <div class="field"><label for="inCedula">Cédula *</label><input type="text" id="inCedula" inputmode="numeric" maxlength="13" placeholder="Solo números"></div>
+      <div class="field"><label for="inTipoDoc">Tipo de documento *</label><select id="inTipoDoc"><option value="CC">Cédula de ciudadanía</option><option value="TI">Tarjeta de identidad</option><option value="CE">Cédula de extranjería</option><option value="PPT">PPT (Permiso por Protección Temporal)</option><option value="PEP">PEP (Permiso Especial de Permanencia)</option><option value="PA">Pasaporte</option></select></div>
+      <div class="field"><label for="inCedula">Número de documento *</label><input type="text" id="inCedula" inputmode="numeric" maxlength="15" placeholder="Solo números"></div>
       <div class="field"><label for="inCargo">Cargo</label><input type="text" id="inCargo" list="lsCargos" autocomplete="off"></div>
     </div>
     <div class="grid2">
@@ -194,11 +200,42 @@ function estadoDe(r){
   return { clase: problemas.length ? 'mal' : avisos.length ? 'pronto' : 'ok', texto: problemas.length ? 'No habilitado' : avisos.length ? 'Vence pronto' : 'Habilitado', problemas, avisos };
 }
 
+/* v174 · Tipo de documento: CC, TI, CE, PPT, PEP o pasaporte (el pasaporte lleva letras). */
+const TIPO_DOC = { CC: 'C.C.', TI: 'T.I.', CE: 'C.E.', PPT: 'PPT', PEP: 'PEP', PA: 'Pasaporte' };
+const docAbrev = (s)=> TIPO_DOC[s && s.tipoDoc] || 'C.C.';
+function docNumero(v){
+  const t = $('inTipoDoc').value, x = String(v || '').trim().replace(/[.\s,-]/g, '').toUpperCase();
+  if (t === 'PA') return /^[A-Z0-9]{5,15}$/.test(x) ? { v: x } : { v: null, e: 'debe tener de 5 a 15 letras o números' };
+  if (t === 'PPT' || t === 'PEP' || t === 'CE') return /^\d{5,15}$/.test(x) ? { v: x } : { v: null, e: 'debe tener de 5 a 15 números' };
+  return Importar.cedula(v);
+}
+$('inTipoDoc').addEventListener('change', ()=> { $('inCedula').inputMode = $('inTipoDoc').value === 'PA' ? 'text' : 'numeric'; $('inCedula').placeholder = $('inTipoDoc').value === 'PA' ? 'Letras y números' : 'Solo números'; });
+/* v174 · Lo que llega de otros módulos (inducción, anexo de un permiso, portal del contratista) NO entra solo a la
+   lista: queda «por revisar» y SST decide si es del personal. Así no aparece gente que nunca se incluyó. */
+let revisar = [];
+function pintarRevisar(){
+  const c = $('porRevisar');
+  if (!revisar.length) { c.innerHTML = ''; return; }
+  c.innerHTML = '<details class="card rev-box"><summary><b>' + revisar.length + ' persona' + (revisar.length === 1 ? '' : 's') + ' por revisar</b> · llegaron de otros módulos y no están en tu lista</summary>' +
+    '<p class="ayuda">Si es de tu personal, inclúyela. Si no (visitante, de otra obra, error), quítala: no vuelve a aparecer en las listas.</p>' +
+    revisar.map((x)=> { const r = x.resumen || {}; return '<div class="rev-item"><div><b>' + esc(r.nombre) + '</b><small>' + esc(docAbrev(r) + ' ' + (r.cedula || '') + (r.cargo ? ' · ' + r.cargo : '') + (r.empresa ? ' · ' + r.empresa : '') + (r.origen ? ' · llegó de: ' + r.origen : '')) + '</small></div>' +
+      '<button type="button" class="btn-mini" data-incluir="' + esc(x.id) + '">Incluir</button><button type="button" class="btn-mini gris" data-quitar="' + esc(x.id) + '">No es del personal</button></div>'; }).join('') + '</details>';
+}
+$('porRevisar').addEventListener('click', async (e)=> {
+  const b = e.target.closest('[data-incluir],[data-quitar]'); if (!b) return;
+  const inc = !!b.dataset.incluir, id = b.dataset.incluir || b.dataset.quitar;
+  b.disabled = true;
+  const r = await SGSST.enviar({ action: 'parche', tipo: 'trabajador', id, campos: inc ? { porRevisar: false } : { porRevisar: false, activo: false, descartado: true } });
+  if (!r.ok) { b.disabled = false; UI.toast(Errores.texto('guardó', r), 'mal'); return; }
+  UI.toast(inc ? '✓ Incluida en el personal' : '✓ Quitada de las listas'); cargar();
+});
 async function cargar(){
   if (UI.avisoServidor($('avisoSrv'))) { $('lista').innerHTML = ''; return; }
   const r = await SGSST.listar('trabajador');
   UI.avisoCopia($('avisoCopia'), r);
-  filas = r.rows;
+  revisar = (r.rows || []).filter((x)=> x.resumen && x.resumen.porRevisar && x.resumen.activo !== false);
+  filas = (r.rows || []).filter((x)=> !(x.resumen && x.resumen.porRevisar) && !(x.resumen && x.resumen.descartado));
+  pintarRevisar();
   Habilitacion.cargar(true).catch(()=>{});
   pintar();
 }
@@ -224,10 +261,10 @@ function pintar(){
   $('lista').innerHTML = l.length ? l.map((x)=>{
     const s = x.r.resumen;
     return '<button type="button" class="item ' + x.e.clase + '" data-id="' + esc(x.r.id) + '"><div class="fila"><div><div class="t">' + esc(s.nombre) + '</div>' +
-      '<div class="m">C.C. ' + esc(s.cedula) + (s.cargo ? ' · ' + esc(s.cargo) : '') + (s.area ? ' · ' + esc(s.area) : '') + (s.empresa ? ' · ' + esc(s.empresa) : '') + (x.r.pendiente ? ' · <span class="pend">⏳ pendiente de enviar</span>' : '') + '</div>' +
+      '<div class="m">' + esc(docAbrev(s)) + ' ' + esc(s.cedula) + (s.cargo ? ' · ' + esc(s.cargo) : '') + (s.area ? ' · ' + esc(s.area) : '') + (s.empresa ? ' · ' + esc(s.empresa) : '') + (x.r.pendiente ? ' · <span class="pend">⏳ pendiente de enviar</span>' : '') + '</div>' +
       (x.e.problemas.length || x.e.avisos.length ? '<div class="m" style="color:' + (x.e.problemas.length ? 'var(--mal)' : '#7a5800') + ';font-weight:600;">' + esc(x.e.problemas.concat(x.e.avisos).join(' · ')) + '</div>' : '') +
       '</div><span class="chip ' + x.e.clase + '">' + esc(x.e.texto) + '</span></div></button>';
-  }).join('') : '<div class="empty">' + (filas.length ? 'Nadie en esta lista.' : 'Todavía no hay personas. Agrega una o tráelas de la base del anexo.') + '</div>';
+  }).join('') : '<div class="empty">' + (filas.length ? 'Nadie en esta lista.' : 'Todavía no hay personas. Agrega una, escríbelas en una tabla o cárgalas desde Excel.') + '</div>';
 }
 function pintarVencimientos(q){
   const l = [];
@@ -259,7 +296,7 @@ function pintarFicha(){
   $('fSub').textContent = actual ? (e.texto + (e.problemas.length ? ': ' + e.problemas.join(' · ') : '')) : 'Escribe los datos y guarda; luego registra sus requisitos.';
   // v157: enlace a la ficha completa (EPP, dotación, inducción, reportes y, para SST, salud y PVE)
   { let l = document.getElementById('fFicha'); if (!l) { l = document.createElement('a'); l.id = 'fFicha'; l.className = 'btn ghost mini'; l.textContent = '📇 Ver la ficha completa'; $('fSub').insertAdjacentElement('afterend', l); } l.hidden = !actual; if (actual) l.href = 'persona.html?ced=' + encodeURIComponent(a.cedula || ''); }
-  $('inNombre').value = a.nombre || ''; $('inCedula').value = a.cedula || ''; $('inCargo').value = a.cargo || ''; $('inEmpresa').value = a.empresa || '';
+  $('inNombre').value = a.nombre || ''; $('inCedula').value = a.cedula || ''; $('inTipoDoc').value = a.tipoDoc || 'CC'; $('inTipoDoc').disabled = !!a.cedula; $('inCargo').value = a.cargo || ''; $('inEmpresa').value = a.empresa || '';
   $('inArea').value = a.area || ''; $('inIngreso').value = a.fechaIngreso || ''; $('inCelular').value = a.celular || ''; $('inPension').value = a.pensionEspecial || ''; $('inIngreso').max = UI.hoy();
   limpiarMarcas($('scrFicha'));
   [['lsCargos', 'cargo'], ['lsAreas', 'area'], ['lsEmpresas', 'empresa']].forEach(([id, k])=> { $(id).innerHTML = valoresDe(k).map((v)=> '<option value="' + esc(v) + '">').join(''); });
@@ -351,7 +388,7 @@ function erroresDatos(){
   const out = [], nombre = $('inNombre').value.trim(), ced = $('inCedula').value.trim(), ing = $('inIngreso').value;
   if (!nombre) out.push(['inNombre', 'Falta el nombre completo']);
   else if (nombre.length < 5 || !/\s/.test(nombre)) out.push(['inNombre', 'Escribe nombre y apellido']);
-  if (!actual) { const c = Importar.cedula(ced); if (!ced) out.push(['inCedula', 'Falta la cédula']); else if (c.v === null) out.push(['inCedula', 'La cédula ' + c.e]); }
+  if (!actual) { const c = docNumero(ced); if (!ced) out.push(['inCedula', 'Falta el número de documento']); else if (c.v === null) out.push(['inCedula', 'El documento ' + c.e]); }
   if (ing && ing > UI.hoy()) out.push(['inIngreso', 'La fecha de ingreso no puede ser posterior a hoy']);
   return out;
 }
@@ -359,10 +396,10 @@ $('btnGuardarDatos').addEventListener('click', async ()=>{
   limpiarMarcas($('scrFicha'));
   const errs = erroresDatos();
   if (errs.length) { errs.forEach(([id, t])=> marcar($(id), t)); $('msgDatos').textContent = 'Revisa: ' + errs.map((x)=> x[1]).join(' · ') + '.'; $(errs[0][0]).focus(); return; }
-  const nombre = $('inNombre').value.trim(), cedula = actual ? $('inCedula').value.trim() : Importar.cedula($('inCedula').value).v;
+  const nombre = $('inNombre').value.trim(), cedula = actual ? $('inCedula').value.trim() : docNumero($('inCedula').value).v;
   const id = actual ? actual.id : idDe(cedula);
   if (!actual && filas.some((x)=> x.id === id)) { abrir(id); UI.toast('Esa persona ya estaba: se abrió su ficha.'); return; }
-  const campos = { nombre, cedula, cargo: $('inCargo').value.trim(), area: $('inArea').value.trim(), fechaIngreso: $('inIngreso').value, celular: $('inCelular').value.replace(/\D/g, '').slice(0, 15), pensionEspecial: $('inPension').value, empresa: $('inEmpresa').value.trim(), activo: $('inActivo').value === '1' };
+  const campos = { nombre, cedula, tipoDoc: $('inTipoDoc').value, cargo: $('inCargo').value.trim(), area: $('inArea').value.trim(), fechaIngreso: $('inIngreso').value, celular: $('inCelular').value.replace(/\D/g, '').slice(0, 15), pensionEspecial: $('inPension').value, empresa: $('inEmpresa').value.trim(), activo: $('inActivo').value === '1' };
   $('btnGuardarDatos').disabled = true; $('msgDatos').textContent = 'Guardando…';
   const r = await SGSST.enviar({ action:'parche', tipo:'trabajador', id, campos }, { resumen: Object.assign({ req: actual ? actual.req : {} }, campos), titulo: nombre });
   $('btnGuardarDatos').disabled = false;
@@ -441,27 +478,34 @@ $('reqLista').addEventListener('click', (e)=>{
   });
 });
 
-/* ── Traer de la base del anexo (para empezar rápido) ── */
-$('btnImportar').addEventListener('click', async ()=>{
-  const base = await UI.cargarPersonas();
-  // v164: ya está quien tenga esa cédula hoy o como cédula anterior (corregida o de una ficha unificada).
-  const ya = new Set(filas.map((x)=> x.id)), cedYa = new Set([].concat(...filas.map((x)=> [x.resumen && x.resumen.cedula].concat((x.resumen && x.resumen.cedulasAnteriores) || []))).map((c)=> Habilitacion.clave(c)).filter(Boolean));
-  const nuevos = base.filter((p)=> Habilitacion.clave(p.cedula) && !ya.has(idDe(p.cedula)) && !cedYa.has(Habilitacion.clave(p.cedula)));
-  if (!nuevos.length) { UI.toast('Todas las personas de la base ya están aquí.'); return; }
-  const m = UI.modal('<h3>Traer de la base del anexo</h3><p class="ayuda">Se agregan con nombre, cédula y cargo. Después se registran sus requisitos.</p>' +
-    '<div style="max-height:45vh;overflow:auto;margin-bottom:10px;">' + nuevos.map((p, i)=> '<label style="display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--bg);font-size:var(--fs-base);"><input type="checkbox" checked data-i="' + i + '" style="width:20px;height:20px;"> ' + esc(p.nombre) + ' <small style="color:var(--muted);">' + esc(p.cedula) + '</small></label>').join('') + '</div>' +
-    '<button type="button" class="btn amber" id="impOk">Agregar seleccionados</button><button type="button" class="btn ghost" data-cerrar>Cancelar</button>');
-  m.el.querySelector('#impOk').addEventListener('click', async ()=>{
-    const sel = [...m.el.querySelectorAll('input[data-i]:checked')].map((c)=> nuevos[+c.dataset.i]);
-    const b = m.el.querySelector('#impOk'); b.disabled = true;
-    let n = 0;
-    for (const p of sel) {
-      b.textContent = 'Agregando ' + (++n) + '/' + sel.length + '…';
-      const campos = { nombre: p.nombre, cedula: String(p.cedula), cargo: p.cargo || '', empresa: '', activo: true };
-      const r = await SGSST.enviar({ action:'parche', tipo:'trabajador', id: idDe(p.cedula), campos }, { resumen: Object.assign({ req:{} }, campos) });
-      if (r.ok) filas.push({ id: idDe(p.cedula), tipo:'trabajador', resumen: r.resumen || Object.assign({ req:{} }, campos), pendiente: !!r.enCola });
+/* v174 · Seguridad social del mes para todos: si el personal es de la empresa, la PILA es UNA planilla para todos.
+   Se registra una sola vez y queda en cada persona propia (las de contratistas llevan la suya). */
+$('btnPila').addEventListener('click', async ()=> {
+  const def = CFG.requisitos.seguridad_social; if (!def) { UI.toast('El requisito de seguridad social no está activo.', 'mal'); return; }
+  const propia = UI.norm(EMPRESA.nombre || '');
+  const esPropio = (x)=> { const e = UI.norm((x.resumen || {}).empresa || '').trim(); return !e || e === propia || /^propi[ao]s?$/.test(e) || (propia && (propia.indexOf(e) !== -1 || e.indexOf(propia) !== -1)); };
+  const act = filas.filter((x)=> x.resumen && x.resumen.activo !== false), prop = act.filter(esPropio);
+  if (!prop.length) { UI.toast('No hay personal propio activo.'); return; }
+  const h = UI.hoy();
+  const m = UI.modal('<h3>Seguridad social del mes (PILA)</h3><p class="ayuda">Se registra una sola vez y queda para las <b>' + prop.length + '</b> persona(s) propias activas' +
+    (act.length > prop.length ? ' (las ' + (act.length - prop.length) + ' de contratistas llevan la suya)' : '') + '.</p>' +
+    '<div class="grid2"><div class="field"><label for="plFecha">Fecha de pago</label><input type="date" id="plFecha" max="' + h + '" value="' + h + '"></div>' +
+    '<div class="field"><label for="plVence">Cubre hasta</label><input type="date" id="plVence" value="' + esc(Festivos.sumarMeses(h, def.meses)) + '"></div></div>' +
+    '<div class="field"><label for="plPlanilla">N.º de planilla u operador (opcional)</label><input type="text" id="plPlanilla" maxlength="80" placeholder="Ej.: SOI 123456789"></div>' +
+    '<button type="button" class="btn amber" id="plOk">Registrar para todos</button><button type="button" class="btn ghost" data-cerrar>Cancelar</button><p class="status-msg" id="plMsg"></p>');
+  const v = (q)=> m.el.querySelector(q);
+  v('#plFecha').addEventListener('change', ()=> { if (v('#plFecha').value) v('#plVence').value = Festivos.sumarMeses(v('#plFecha').value, def.meses); });
+  v('#plOk').addEventListener('click', async ()=> {
+    const reg = { fecha: v('#plFecha').value, vence: v('#plVence').value, entidad: v('#plPlanilla').value.trim(), general: true, actualizado: new Date().toISOString() };
+    if (!reg.fecha || !reg.vence || reg.vence < reg.fecha || reg.fecha > h) { v('#plMsg').textContent = 'Revisa las fechas.'; return; }
+    const b = v('#plOk'); b.disabled = true; let n = 0, mal = 0;
+    for (const x of prop) {
+      b.textContent = 'Registrando ' + (++n) + ' de ' + prop.length + '…';
+      const r = await SGSST.enviar({ action: 'parche', tipo: 'trabajador', id: x.id, campos: { requisitos: { seguridad_social: reg } } });
+      if (r.ok) x.resumen.req = Object.assign({}, x.resumen.req, { seguridad_social: { fecha: reg.fecha, vence: reg.vence } }); else mal++;
     }
-    m.cerrar(); pintar(); UI.toast('✓ Se agregaron ' + sel.length + ' persona(s).');
+    m.cerrar(); pintar(); Habilitacion.cargar(true).catch(()=>{});
+    UI.toast(mal ? '⚠ Quedaron ' + mal + ' sin registrar. Intenta de nuevo.' : '✓ Seguridad social registrada para ' + prop.length + ' persona(s).', mal ? 'mal' : '');
   });
 });
 

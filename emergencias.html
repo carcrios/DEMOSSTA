@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'sha256-Hzu9wCYBCcgLWlkGCbtoxNS/oKGNKp+6IM0JTbiTU+M='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.googleusercontent.com https://drive.google.com; font-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; media-src 'self' data: blob:; worker-src 'self'; frame-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; manifest-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'sha256-BhbhVsg4Yh2tpVdNoE4ekp0ezFAdez7YoX2UCfPZ+OA='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.googleusercontent.com https://drive.google.com; font-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; media-src 'self' data: blob:; worker-src 'self'; frame-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; manifest-src 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#151b24">
 <title>Emergencias · Portal SSTA</title>
@@ -20,6 +20,7 @@
 <link rel="stylesheet" href="common.css">
 <link rel="stylesheet" href="sgsst.css">
 <style>
+.tabs button.tab-medevac{color:var(--rojo-700);font-weight:800;}
 .amenaza{border:1px solid var(--line);border-radius:var(--r-m);padding:10px 12px;margin-bottom:10px;background:var(--n-0);}
 .rombos{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:8px;}
 @media(max-width:520px){.rombos{grid-template-columns:repeat(2,minmax(0,1fr));}}
@@ -66,12 +67,13 @@
   <div id="avisoSrv"></div><div id="avisoCopia"></div><div id="alertas"></div>
   <div class="kpis" id="kpis"></div>
   <div class="tabs" id="tabs">
+    <button type="button" class="tab-medevac" data-tab="medevac">🚑 MEDEVAC</button>
     <button type="button" class="on" data-tab="plan">Plan por sede</button>
     <button type="button" data-tab="brigada">Brigada <span class="n" id="nBrig">0</span></button>
     <button type="button" data-tab="simulacros">Simulacros <span class="n" id="nSim">0</span></button>
   </div>
   <div id="panel"><div class="empty">Cargando…</div></div>
-  <div class="version-portal">Portal SSTA · versión v173</div>
+  <div class="version-portal">Portal SSTA · versión v192</div>
 </div>
 <div class="screen" id="scrPlan"></div>
 </div>
@@ -84,6 +86,7 @@
 <script src="valida.js"></script>
 <script src="sgsst-ui.js"></script>
 <script src="registros.js"></script>
+<script src="medevac-app.js"></script>
 <script>
 OfflineBanner.init();
 OutboxBadge.init();
@@ -143,7 +146,7 @@ function pintar(){
   if (!planes.length) al.push('<div class="aviso">No hay plan de emergencias registrado (estándar 5.1.1). Crea el de cada sede.</div>');
   if (!sim12.length) al.push('<div class="aviso amar">No hay simulacro en los últimos 12 meses: se hace por lo menos uno al año, con la participación de todos los trabajadores (Dec. 1072, art. 2.2.4.6.25).</div>');
   $('alertas').innerHTML = al.join('');
-  ({ plan: pintarPlanes, brigada: pintarBrigada, simulacros: pintarSimulacros })[tab]($('panel'));
+  ({ plan: pintarPlanes, brigada: pintarBrigada, simulacros: pintarSimulacros, medevac: (p)=> Medevac.montar(p, { planes }) })[tab]($('panel'));   // v180: MEDEVAC dentro de Emergencias
 }
 
 /* ── Plan por sede ── */
@@ -168,15 +171,15 @@ function editarPlan(d){
     '<div class="card"><h2>Sede</h2>' + Registros.form([{ k: 'sede', l: 'Sede', req: true, medio: true }, { k: 'direccion', l: 'Dirección', medio: true }, { k: 'ocupantes', l: 'Ocupantes (trabajadores y visitantes)', t: 'number', medio: true }, { k: 'horario', l: 'Horario', medio: true },
       { k: 'coordinador', l: 'Coordinador de emergencias', t: 'persona' }, { k: 'puntoEncuentro', l: 'Punto de encuentro' }, { k: 'rutas', l: 'Rutas de evacuación y salidas', t: 'textarea' },
       { k: 'telefonos', l: 'Teléfonos de emergencia (uno por línea)', t: 'textarea' }, { k: 'fechaActualizacion', l: 'Actualizado el', t: 'date', medio: true }, { k: 'proximaRevision', l: 'Próxima revisión', t: 'date', medio: true }], d, 'pl_') + '</div>' +
-    '<div class="card"><h2>MEDEVAC (evacuación médica)</h2><p class="ayuda u-mtn4">A dónde llevar a un trabajador lesionado y a quién llamar. Lo usa la página <a href="medevac.html">MEDEVAC</a>, con los contactos de emergencia del personal.</p>' +
+    '<div class="card"><h2>MEDEVAC (evacuación médica)</h2><p class="ayuda u-mtn4">A dónde llevar a un trabajador lesionado y a quién llamar. Lo usa la pestaña <a href="#medevac" data-ir-medevac>MEDEVAC</a>, con los contactos de emergencia del personal.</p>' +
       Registros.form([{ k: 'hospital', l: 'Hospital o clínica más cercana' }, { k: 'hospitalDireccion', l: 'Dirección del hospital' }, { k: 'hospitalTelefono', l: 'Teléfono del hospital', t: 'tel', medio: true }, { k: 'hospitalTiempo', l: 'Tiempo de llegada (ej.: 15 min)', medio: true },
         { k: 'ambulanciaTelefono', l: 'Ambulancia (empresa o servicio)', t: 'tel', medio: true }, { k: 'arlNombre', l: 'ARL', medio: true }, { k: 'arlTelefono', l: 'Línea de emergencias de la ARL', t: 'tel', medio: true }, { k: 'medevacTransporte', l: 'Transporte si no llega la ambulancia (vehículo, conductor)', medio: true }], d, 'pl_') +
-      '<a class="btn btn-sec u-mt8" href="medevac.html">Abrir MEDEVAC</a></div>' +
+      '<button type="button" class="btn btn-sec u-mt8" data-ir-medevac>Abrir MEDEVAC</button></div>' +
     '<div class="card"><h2>Análisis de amenazas y vulnerabilidad</h2><p class="ayuda">Método por colores: amenaza (verde posible, amarillo probable, rojo inminente) y vulnerabilidad de personas, recursos y sistemas (verde baja, amarillo media, rojo alta). 3 o 4 en rojo = riesgo alto; 1–2 en rojo o 3–4 en amarillo = medio.</p><div id="plAm"></div><button type="button" class="btn ghost" id="plAmAdd">+ Amenaza</button></div>' +
     '<div class="card"><h2>Procedimientos operativos (PON)</h2><p class="ayuda">Los derrames, fugas e incendios también son emergencias ambientales: revisa los aspectos en condición de emergencia en <a href="ambiental.html">Gestión ambiental</a> (ISO 14001, 8.2).</p><div class="chips" id="plPon">' + PON.map((p)=> '<button type="button" data-v="' + esc(p) + '" class="' + (d.pon.indexOf(p) !== -1 ? 'on' : '') + '">' + esc(p) + '</button>').join('') + '</div>' +
       '<p class="ayuda u-mt8">Recursos del inventario de inspecciones: ' + ext + ' extintor(es) y ' + bot + ' botiquín(es). <a href="inspecciones.html">Ver inventario</a></p></div>' +
     '<div class="card"><h2>Brigada de emergencias</h2><div id="plBrig"></div><button type="button" class="btn ghost" id="plBrigAdd">+ Brigadista</button><button type="button" class="btn ghost" id="plCap">📚 Registrar capacitación de la brigada</button></div>' +
-    '<div class="card"><h2>Dotación de la brigada</h2><p class="ayuda u-mtn4">Inventario de los equipos de la brigada: cuántos hay frente a los necesarios, estado, dónde están y cuándo se revisan o vencen. Lo que falte o esté vencido puede ir al plan de acción.</p>' +
+    '<div class="card"><h2>Dotación de la brigada</h2><p class="ayuda u-mtn4">Inventario de los equipos de la brigada: cuántos hay frente a los necesarios, estado, dónde están y cuándo se revisaron. Lo que falte o esté vencido puede ir al plan de acción.</p>' +
       '<div class="dot-res" id="plDotRes"></div><div id="plDot"></div><div class="fila-btn"><button type="button" class="btn ghost" id="plDotAdd">+ Elemento</button><button type="button" class="btn ghost" id="plDotRev">Marcar revisado hoy</button><button type="button" class="btn ghost" id="plDotAcc">Crear acciones de lo que falta</button></div>' +
       '<p class="ayuda u-mt8"><a href="inspeccion-epp.html?tipo=brigadista">Inspección de EPP de brigadistas</a></p></div>' +
     '<div class="card"><h2>Divulgación</h2>' + Registros.form([{ k: 'divulgacionFecha', l: 'Última socialización del plan', t: 'date', medio: true }, { k: 'divulgacionPersonas', l: 'Personas', t: 'number', medio: true }], d, 'pl_') + '</div>' +
@@ -184,7 +187,7 @@ function editarPlan(d){
   Registros.activar(s);
   if (!d.dotacionItems) d.dotacionItems = DOTACION.map((x)=> ({ uid: SGSST.nuevoOpId(), elemento: x, cantidad: d.dotacion[x] === 'Completo' ? 1 : '', minimo: 1, estado: ({ Completo: 'Bueno', Incompleto: 'Regular', 'No tiene': 'No tiene' })[d.dotacion[x]] || '', ubicacion: '', revision: '', vence: '' }));
   pintarAmenazas(); pintarBrig(); pintarDot();
-  $('plDotAdd').addEventListener('click', ()=> { leerDot(); d.dotacionItems.push({ uid: SGSST.nuevoOpId(), elemento: '', cantidad: '', minimo: 1, estado: '', ubicacion: '', revision: '', vence: '' }); pintarDot(); const l = $('plDot').querySelectorAll('[data-dk="elemento"]'); if (l.length) l[l.length - 1].focus(); });
+  $('plDotAdd').addEventListener('click', ()=> { leerDot(); d.dotacionItems.push({ uid: SGSST.nuevoOpId(), elemento: '', cantidad: '', minimo: 1, estado: '', ubicacion: '', revision: '' }); pintarDot(); const l = $('plDot').querySelectorAll('[data-dk="elemento"]'); if (l.length) l[l.length - 1].focus(); });
   $('plDotRev').addEventListener('click', ()=> { leerDot(); d.dotacionItems.forEach((x)=> { if (x.elemento) x.revision = UI.hoy(); }); pintarDot(); UI.toast('Fecha de revisión puesta en todos. Guarda el plan para que quede.'); });
   $('plDotAcc').addEventListener('click', async ()=> { leerDot(); const f = d.dotacionItems.filter((x)=> x.elemento && estadoDot(x) !== 'ok');
     if (!f.length) { UI.toast('La dotación está completa y al día.'); return; }
@@ -223,15 +226,14 @@ function leerAmenazas(){
 const ESTADOS_DOT = ['Bueno', 'Regular', 'Malo', 'No tiene'];
 function estadoDot(x){
   if (!x.elemento) return 'gris';
-  if (x.estado === 'No tiene' || x.estado === 'Malo' || (x.vence && x.vence < UI.hoy()) || (Number(x.cantidad) || 0) < (Number(x.minimo) || 0)) return 'mal';
-  if (!x.estado || x.estado === 'Regular' || (x.vence && x.vence <= Festivos.sumarDias(UI.hoy(), 30)) || !x.revision || x.revision < Festivos.sumarDias(UI.hoy(), -180)) return 'pronto';
+  if (x.estado === 'No tiene' || x.estado === 'Malo' || (Number(x.cantidad) || 0) < (Number(x.minimo) || 0)) return 'mal';
+  if (!x.estado || x.estado === 'Regular' || !x.revision || x.revision < Festivos.sumarDias(UI.hoy(), -180)) return 'pronto';
   return 'ok';
 }
 function motivoDot(x){
   const m = [];
   if (x.estado === 'No tiene') m.push('no hay'); else if ((Number(x.cantidad) || 0) < (Number(x.minimo) || 0)) m.push('hay ' + (Number(x.cantidad) || 0) + ' de ' + x.minimo);
   if (x.estado === 'Malo' || x.estado === 'Regular') m.push('estado ' + x.estado.toLowerCase());
-  if (x.vence && x.vence < UI.hoy()) m.push('vencido el ' + UI.corta(x.vence)); else if (x.vence && x.vence <= Festivos.sumarDias(UI.hoy(), 30)) m.push('vence el ' + UI.corta(x.vence));
   if (!x.revision) m.push('sin revisión'); else if (x.revision < Festivos.sumarDias(UI.hoy(), -180)) m.push('revisado hace más de 6 meses');
   if (!x.estado) m.push('sin estado');
   return m.join(' · ');
@@ -241,13 +243,13 @@ function pintarDot(){
   $('plDot').innerHTML = l.map((x, i)=> { const c = estadoDot(x);
     return '<div class="dot ' + c + '" data-i="' + i + '"><div class="dot-cab"><input data-dk="elemento" list="dlDot" value="' + esc(x.elemento) + '" placeholder="Elemento (p. ej. Camilla)" aria-label="Elemento"><button type="button" class="btn-quitar" data-qd="' + i + '" aria-label="Quitar ' + esc(x.elemento || 'elemento') + '">Quitar</button></div>' +
       '<div class="dot-g"><label><small>Hay</small><input type="number" min="0" step="1" data-dk="cantidad" value="' + esc(x.cantidad) + '"></label><label><small>Se necesitan</small><input type="number" min="0" step="1" data-dk="minimo" value="' + esc(x.minimo) + '"></label>' +
-      '<label><small>Revisado</small><input type="date" data-dk="revision" max="' + UI.hoy() + '" value="' + esc(x.revision) + '"></label><label><small>Vence</small><input type="date" data-dk="vence" value="' + esc(x.vence) + '"></label></div>' +
+      '<label><small>Revisado</small><input type="date" data-dk="revision" max="' + UI.hoy() + '" value="' + esc(x.revision) + '"></label></div>' +
       '<div class="seg-btn" data-dot="' + i + '">' + ESTADOS_DOT.map((v)=> '<button type="button" data-v="' + v + '" class="' + (x.estado === v ? 'on' : '') + '">' + v + '</button>').join('') + '</div>' +
       '<input data-dk="ubicacion" value="' + esc(x.ubicacion) + '" placeholder="Dónde está (p. ej. recepción, bodega 2)" aria-label="Ubicación">' +
       (c !== 'ok' && x.elemento ? '<div class="dot-motivo">' + esc(motivoDot(x)) + '</div>' : '') + '</div>'; }).join('') +
     '<datalist id="dlDot">' + DOTACION.concat(['Tabla espinal', 'Collar cervical', 'Manta ignífuga', 'Equipo de rescate en alturas', 'Kit de derrames', 'Señales de evacuación', 'Gabinete contra incendio', 'Alarma o sirena', 'Silla de evacuación']).map((x)=> '<option value="' + esc(x) + '">').join('') + '</datalist>';
   const t = l.filter((x)=> x.elemento), n = (c)=> t.filter((x)=> estadoDot(x) === c).length;
-  $('plDotRes').innerHTML = t.length ? '<span class="chip ok">' + n('ok') + ' al día</span><span class="chip pronto">' + n('pronto') + ' por revisar</span><span class="chip mal">' + n('mal') + ' faltan o vencidos</span>' : '';
+  $('plDotRes').innerHTML = t.length ? '<span class="chip ok">' + n('ok') + ' al día</span><span class="chip pronto">' + n('pronto') + ' por revisar</span><span class="chip mal">' + n('mal') + ' faltan o en mal estado</span>' : '';
   $('plDot').querySelectorAll('.seg-btn[data-dot]').forEach((g)=> g.addEventListener('click', (e)=> { const b = e.target.closest('[data-v]'); if (!b) return; leerDot(); actual.dotacionItems[+g.dataset.dot].estado = b.dataset.v; pintarDot(); }));
   $('plDot').querySelectorAll('[data-qd]').forEach((b)=> b.addEventListener('click', ()=> { leerDot(); actual.dotacionItems.splice(+b.dataset.qd, 1); pintarDot(); }));
   $('plDot').querySelectorAll('input').forEach((inp)=> inp.addEventListener('change', ()=> { leerDot(); pintarDot(); }));
@@ -255,7 +257,7 @@ function pintarDot(){
 function leerDot(){
   const cont = $('plDot'); if (!cont) return;
   actual.dotacionItems = [...cont.querySelectorAll('.dot')].map((el, i)=> { const g = (k)=> el.querySelector('[data-dk="' + k + '"]').value.trim(), on = el.querySelector('.seg-btn .on');
-    return { uid: (actual.dotacionItems[i] || {}).uid || SGSST.nuevoOpId(), elemento: g('elemento'), cantidad: g('cantidad') === '' ? '' : Number(g('cantidad')), minimo: g('minimo') === '' ? '' : Number(g('minimo')), estado: on ? on.dataset.v : '', ubicacion: g('ubicacion'), revision: g('revision'), vence: g('vence') }; });
+    return { uid: (actual.dotacionItems[i] || {}).uid || SGSST.nuevoOpId(), elemento: g('elemento'), cantidad: g('cantidad') === '' ? '' : Number(g('cantidad')), minimo: g('minimo') === '' ? '' : Number(g('minimo')), estado: on ? on.dataset.v : '', ubicacion: g('ubicacion'), revision: g('revision') }; });   // v174: sin «vence» (se controla con la revisión y el estado)
 }
 const capVigente = (b)=> (b.capacitaciones || []).some((c)=> c.fecha >= Festivos.sumarDias(UI.hoy(), -365));
 function pintarBrig(){
@@ -335,8 +337,8 @@ function pdfPlan(d){
     UI.seccion('DATOS DE LA SEDE', UI.tablaDatos([['Sede', d.sede], ['Dirección', d.direccion || ''], ['Ocupantes', String(d.ocupantes || '')], ['Horario', d.horario || ''], ['Coordinador', d.coordinador || ''], ['Punto de encuentro', d.puntoEncuentro || ''], ['Próxima revisión', UI.corta(d.proximaRevision)], ['Socialización', d.divulgacionFecha ? UI.corta(d.divulgacionFecha) + ' · ' + (d.divulgacionPersonas || 0) + ' personas' : '—']])) +
     UI.seccion('ANÁLISIS DE AMENAZAS Y VULNERABILIDAD (MÉTODO POR COLORES)', am) + UI.seccion('RUTAS DE EVACUACIÓN', UI.textoLargo(d.rutas)) +
     UI.seccion('PROCEDIMIENTOS OPERATIVOS NORMALIZADOS', '<table><tr><td>' + esc(d.pon.join(' · ') || '—') + '</td></tr></table>') + UI.seccion('BRIGADA DE EMERGENCIAS', br) +
-    UI.seccion('DOTACIÓN DE LA BRIGADA', '<table><tr><td class="l">Elemento</td><td class="l a">Hay</td><td class="l a">Se necesitan</td><td class="l a">Estado</td><td class="l">Ubicación</td><td class="l a">Revisado</td><td class="l a">Vence</td></tr>' +
-      (d.dotacionItems || []).map((x)=> '<tr><td>' + esc(x.elemento) + '</td><td class="a">' + esc(x.cantidad) + '</td><td class="a">' + esc(x.minimo) + '</td><td class="a">' + esc(x.estado || '—') + '</td><td>' + esc(x.ubicacion || '') + '</td><td class="a">' + esc(UI.corta(x.revision) || '—') + '</td><td class="a">' + esc(UI.corta(x.vence) || '—') + '</td></tr>').join('') + '</table>') + UI.seccion('TELÉFONOS DE EMERGENCIA', UI.textoLargo(d.telefonos))]);
+    UI.seccion('DOTACIÓN DE LA BRIGADA', '<table><tr><td class="l">Elemento</td><td class="l a">Hay</td><td class="l a">Se necesitan</td><td class="l a">Estado</td><td class="l">Ubicación</td><td class="l a">Revisado</td></tr>' +
+      (d.dotacionItems || []).map((x)=> '<tr><td>' + esc(x.elemento) + '</td><td class="a">' + esc(x.cantidad) + '</td><td class="a">' + esc(x.minimo) + '</td><td class="a">' + esc(x.estado || '—') + '</td><td>' + esc(x.ubicacion || '') + '</td><td class="a">' + esc(UI.corta(x.revision) || '—') + '</td></tr>').join('') + '</table>') + UI.seccion('TELÉFONOS DE EMERGENCIA', UI.textoLargo(d.telefonos))]);
 }
 
 /* ── Brigada (todas las sedes) ── */
@@ -396,6 +398,9 @@ function pdfSimulacro(d){
 }
 
 $('tabs').addEventListener('click', (e)=>{ const b = e.target.closest('[data-tab]'); if (!b) return; tab = b.dataset.tab; document.querySelectorAll('#tabs button').forEach((x)=> x.classList.toggle('on', x === b)); pintar(); });
+const irTab = (t)=> { const b = document.querySelector('#tabs [data-tab="' + t + '"]'); if (b) b.click(); };
+document.addEventListener('click', (e)=> { if (e.target.closest('[data-ir-medevac]')) { e.preventDefault(); irTab('medevac'); window.scrollTo(0, 0); } });
+if (location.hash === '#medevac') { tab = 'medevac'; document.querySelectorAll('#tabs button').forEach((x)=> x.classList.toggle('on', x.dataset.tab === 'medevac')); }
 document.addEventListener('click', (e)=>{ const v = e.target.closest('[data-volver]'); if (v) { e.preventDefault(); show('scrLista'); pintar(); } });
 window.addEventListener('outbox-enviado', ()=> cargar());
 cargar();

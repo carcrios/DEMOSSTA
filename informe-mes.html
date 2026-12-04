@@ -27,6 +27,7 @@
 .im-dest li{margin-bottom:3px;}
 .im-chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 0;padding:0;list-style:none;}
 .im-chips li{background:var(--bg);border:1px solid var(--line);border-radius:var(--r-pill);padding:4px 10px;font-size:var(--fs-menor);}
+.tabla-scroll{overflow-x:auto;max-width:100%;}
 .im-hz{margin:4px 0 0;padding-left:18px;font-size:var(--fs-menor);}
 </style>
 </head>
@@ -46,7 +47,7 @@
     <div class="fila-btn"><button type="button" class="btn amber" id="btnPdf" disabled>🖨️ Sacar el PDF con firma</button><button type="button" class="btn ghost" id="btnAct">Actualizar datos</button></div>
   </div>
   <div id="contenido"><div class="empty">Juntando lo del mes…</div></div>
-  <div class="version-portal">Portal SSTA · versión v173</div>
+  <div class="version-portal">Portal SSTA · versión v192</div>
 </div>
 </div>
 <script src="dialogo.js"></script>
@@ -58,6 +59,8 @@
 <script src="valida.js"></script>
 <script src="sgsst-ui.js"></script>
 <script src="registros.js"></script>
+<script src="frases-indicadores.js"></script>
+<script src="informe-reglas.js"></script>
 <script src="informe-mes-reglas.js"></script>
 <script src="informe-mes.app.js"></script>
 </body>
