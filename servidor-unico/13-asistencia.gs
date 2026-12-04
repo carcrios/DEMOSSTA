@@ -215,17 +215,21 @@ function trocear_(clave, texto) {
   for (let i = 0; i < total; i++) out.push({ key: clave + '~' + (i + 1) + '/' + total, texto: texto.substr(i * MAX_CHARS_CELDA, MAX_CHARS_CELDA) });
   return out;
 }
+// v192: igual que en sgsst — vale solo la última versión escrita (si un reemplazo se cortó a mitad)
 function reensamblar_(filas) {
-  const mapa = {}, partes = {};
+  const mapa = {}, partes = {}, ultima = {};
   filas.forEach(function (f) {
     const key = String(f.key), pos = key.indexOf('~');
-    if (pos === -1) { mapa[key] = f.texto; return; }
-    const base = key.substring(0, pos), n = parseInt(key.substring(pos + 1).split('/')[0], 10) || 1;
-    (partes[base] = partes[base] || []).push({ n: n, texto: f.texto });
+    if (pos === -1) { mapa[key] = f.texto; ultima[key] = 'uno'; return; }
+    const base = key.substring(0, pos), resto = key.substring(pos + 1).split('/'), n = parseInt(resto[0], 10) || 1, total = parseInt(resto[1], 10) || 0;
+    (partes[base] = partes[base] || []).push({ n: n, total: total, texto: f.texto });
+    ultima[base] = 'trozos' + total;
   });
   for (const base in partes) {
-    partes[base].sort(function (a, b) { return a.n - b.n; });
-    { const u = {}; partes[base].forEach(function (p) { u[p.n] = p.texto; }); mapa[base] = Object.keys(u).map(Number).sort(function (a, b) { return a - b; }).map(function (n) { return u[n]; }).join(''); }   // v144: trozos repetidos: vale el último
+    if (ultima[base] === 'uno') continue;   // lo último escrito fue en una sola celda
+    const total = parseInt(ultima[base].slice(6), 10) || 0, ult = {};
+    partes[base].forEach(function (p) { if (!total || p.total === total) ult[p.n] = p.texto; });
+    mapa[base] = Object.keys(ult).map(Number).sort(function (a, b) { return a - b; }).map(function (n) { return ult[n]; }).join('');
   }
   return mapa;
 }
@@ -390,7 +394,10 @@ function selloSecreto_() {
 }
 function selloHex_(b) { return b.map(function (x) { return ((x < 0 ? x + 256 : x).toString(16)).padStart(2, '0'); }).join(''); }
 function selloCodigo_(s) { return selloHex_(Utilities.computeHmacSha256Signature([s.huella, s.fecha, s.usuario, s.equipo, s.gps, s.ref].join('|'), selloSecreto_())); }
-function selloValido_(s, huella) { return !!(s && typeof s === 'object' && s.huella === huella && s.codigo === selloCodigo_(s)); }
+// v190: el sello vale solo para el registro donde se puso (no se puede trasladar a otro) y se compara en tiempo constante
+function selloValido_(s, huella, ref) { return !!(s && typeof s === 'object' && s.huella === huella && selloIgual_(s.codigo, selloCodigo_(s)) && (ref === undefined || !s.ref || s.ref === ref)); }
+function selloIgual_(a, b) { a = String(a || ''); b = String(b || ''); let d = a.length ^ b.length; for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i)
+    || 0) ^ (b.charCodeAt(i) || 0); return d === 0; }
 function ctxSello_(body, usuario, ref) {
   const d = (body && body._disp && typeof body._disp === 'object') ? body._disp : {}, g = d.gps || {};
   const gps = isFinite(g.lat) && isFinite(g.lon) && g.lat !== null && g.lon !== null ? Number(g.lat).toFixed(5) + ',' + Number(g.lon).toFixed(5) + (isFinite(g.prec) && g.prec !== null ? ' ±' + Math.round(g.prec) + ' m' : '') : '';
@@ -405,7 +412,7 @@ function sellarFirmas_(obj, ctx, prof) {
     if (/_sello$/.test(k) || k === '_disp') return;
     if (typeof v === 'string' && v.indexOf('data:image') === 0 && /firma|sig/i.test(k)) {
       const huella = selloHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, v));
-      if (selloValido_(obj[k + '_sello'], huella)) return;
+      if (selloValido_(obj[k + '_sello'], huella, ctx.ref)) return;
       const s = { fecha: new Date().toISOString(), usuario: ctx.usuario, equipo: ctx.equipo, gps: ctx.gps, ref: ctx.ref, huella: huella };
       s.codigo = selloCodigo_(s); obj[k + '_sello'] = s; n++;
     } else if (v && typeof v === 'object') n += sellarFirmas_(v, ctx, prof + 1);

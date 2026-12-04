@@ -39,7 +39,7 @@ const CONTACTO_EPP = { nombre: 'Responsable de SST', whatsapp: '' };
 
 // Los datos de la empresa (nombre, correos, WhatsApp de EPP) están en 01-Empresa.gs:
 // así una actualización del portal puede reemplazar este archivo sin tocarlos.
-const VERSION_PORTAL = 'v173';
+const VERSION_PORTAL = 'v192';
 
 /* ════════════════════════════════════════════════════════════
    De aquí para abajo no hace falta tocar nada.
@@ -77,13 +77,15 @@ function despachar_(e, metodo) {
   if (!ruta) {
     if (metodo === 'doPost') { const pr = comandoProveedor_(e); if (pr) return salidaJson_(pr); }
     if (metodo === 'doPost') { const g = guardarPreguntaGuia_(e); if (g) return salidaJson_(g); }   // v173
+    if (metodo === 'doPost') { const er = guardarErrorCliente_(e); if (er) return salidaJson_(er); }   // v190
     return salidaJson_({ ok: true, servicio: 'Portal SSTA', version: VERSION_PORTAL, empresa: nombreEmpresa_(), modulos: Object.keys(mods), correos: estadoCorreos_(),
-                         capacidades: ['consultaPost', 'modulosProveedor', 'uso', 'guia'], apagados: modulosApagados_(), uso: usoResumen_(), guia: guiaResumen_(),
+                         capacidades: ['consultaPost', 'modulosProveedor', 'uso', 'guia', 'errores'], apagados: modulosApagados_(), uso: usoResumen_(), guia: guiaResumen_(),
+                             errores: erroresResumen_(),
                          nota: 'Cada módulo responde en esta misma URL terminada en /<módulo>.' });
   }
   if (!mods[ruta]) return salidaJson_({ ok: false, error: 'Módulo desconocido: ' + ruta + '. Disponibles: ' + Object.keys(mods).join(', ') });
   e = tokenPublicoComoClave_(e);
-  const apagado = moduloApagadoEn_(ruta, e, metodo);
+  const apagado = moduloApagadoEn_(ruta, e, metodo) || licenciaBloquea_(ruta, e, metodo);
   if (apagado) return salidaJson_(apagado);
   const sinSesion = exigirSesionObra_(ruta, e, metodo);
   if (sinSesion) return salidaJson_(sinSesion);
@@ -114,7 +116,7 @@ const MODULO_DE_TIPO_ = { trabajador: 'habilitacion', reporte: 'reportes', equip
   contratista: 'contratistas', ingreso: 'contratistas', eppcargo: 'dotacion', entrega: 'dotacion', induccion: 'induccion', programa: 'programas', pesv: 'pesv', vehiculo: 'pesv', conductor: 'pesv', siniestro: 'pesv',
   aspecto: 'ambiental', residuo: 'ambiental', consumo: 'ambiental', respel: 'ambiental', contextocal: 'calidad', riesgocal: 'calidad', objcal: 'calidad', pnc: 'calidad', encuesta: 'calidad', encuestacli: 'calidad', encresp: 'calidad',
   preop: 'preop', preopsalud: 'preop', cierremes: 'cierre', cliente: 'asesor',
-  reintegro: 'salud', presupuesto: 'presupuesto', gasto: 'presupuesto' };   // v169
+  reintegro: 'salud', presupuesto: 'presupuesto', gasto: 'presupuesto', cumple1040: 'convivencia' };   // v169
 function llaveProveedor_() {
   const p = propiedades_();
   let k = p.getProperty('LLAVE_PROVEEDOR');
@@ -152,7 +154,9 @@ function contarUso_(ruta, e) {
 function guardarPreguntaGuia_(e) {
   const b = cuerpoJson_(e);
   if (!b || !b.__guia) return null;
-  const t = String(b.__guia.texto || '').replace(/[\u0000-\u001f<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+  // v190: sin cédulas, teléfonos ni correos aunque alguien los escriba en la pregunta
+  const t = String(b.__guia.texto || '').replace(/[\u0000-\u001f<>]/g, ' ').replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[correo]').replace(/\d[\d .-]{4,}\d/g, '[número]').replace(/\s+/g,
+      ' ').trim().slice(0, 140);
   if (t.length < 4) return { ok: false, error: 'Pregunta vacía.' };
   const lock = LockService.getScriptLock(); if (!lock.tryLock(2000)) return { ok: false, codigoError: 'TEMPORAL', error: 'Ocupado, se reintenta.' };
   try {
@@ -164,6 +168,25 @@ function guardarPreguntaGuia_(e) {
     return { ok: true };
   } finally { lock.releaseLock(); }
 }
+/* v190 · Errores de JavaScript y de seguridad (CSP) de los celulares, ANÓNIMOS: solo el mensaje, la página y la versión
+   (nada de lo escrito, ni usuario, ni cédulas). Los últimos 20, para que el proveedor los vea en su consola sin esperar capturas. */
+function guardarErrorCliente_(e) {
+  const b = cuerpoJson_(e);
+  if (!b || !b.__error) return null;
+  const limpia = function (v, n) { return String(v || '').replace(/[\u0000-\u001f<>]/g, ' ').replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[correo]').replace(/\d{5,}/g,
+      '[número]').replace(/\s+/g, ' ').trim().slice(0, n); };
+  const m = limpia(b.__error.m, 160), pg = limpia(b.__error.p, 40).replace(/[^\w.-]/g, ''), v = limpia(b.__error.v, 10);
+  if (m.length < 3) return { ok: false };
+  const lock = LockService.getScriptLock(); if (!lock.tryLock(2000)) return { ok: false, codigoError: 'TEMPORAL' };
+  try {
+    const pr = propiedades_(); let l = []; try { l = JSON.parse(pr.getProperty('ERRORES_CLIENTE') || '[]'); } catch (x) { l = []; }
+    const hoy = Utilities.formatDate(new Date(), 'America/Bogota', 'yyyy-MM-dd'), x = l.filter(function (y) { return y.m === m && y.p === pg; })[0];
+    if (x) { x.n = (Number(x.n) || 0) + 1; x.u = hoy; x.v = v; } else l.unshift({ m: m, p: pg, v: v, n: 1, u: hoy });
+    pr.setProperty('ERRORES_CLIENTE', JSON.stringify(l.slice(0, 20)));
+    return { ok: true };
+  } finally { lock.releaseLock(); }
+}
+function erroresResumen_() { try { return JSON.parse(propiedades_().getProperty('ERRORES_CLIENTE') || '[]'); } catch (err) { return []; } }
 function guiaResumen_() {
   try { return JSON.parse(propiedades_().getProperty('GUIA_SIN_RESPUESTA') || '[]').slice(0, 40); } catch (err) { return []; }
 }
@@ -175,13 +198,16 @@ function usoResumen_() {
     return out;
   } catch (err) { return {}; }
 }
+/** v190: comparación en tiempo constante para firmas y claves de enlace. */
+function igualPortal_(a, b) { a = String(a || ''); b = String(b || ''); let d = a.length ^ b.length; for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i)
+    || 0) ^ (b.charCodeAt(i) || 0); return d === 0; }
 /** Mensaje firmado de quien vende el portal: { __proveedor: { carga: '{"apagados":[…],"ts":…}', firma } }. */
 function comandoProveedor_(e) {
   const b = cuerpoJson_(e);
   if (!b || !b.__proveedor) return null;
   const carga = String(b.__proveedor.carga || ''), firma = String(b.__proveedor.firma || '');
   const esperada = Utilities.base64Encode(Utilities.computeHmacSha256Signature(carga, llaveProveedor_()));
-  if (!carga || firma.length !== esperada.length || firma !== esperada) return { ok: false, codigoError: 'FIRMA', error: 'Firma del proveedor inválida.' };
+  if (!carga || !igualPortal_(firma, esperada)) return { ok: false, codigoError: 'FIRMA', error: 'Firma del proveedor inválida.' };
   let c; try { c = JSON.parse(carga); } catch (err) { return { ok: false, error: 'Mensaje ilegible.' }; }
   if (!c || !Array.isArray(c.apagados) || !(Math.abs(Date.now() - Number(c.ts)) < 15 * 60000)) return { ok: false, error: 'Mensaje vencido o incompleto.' };
   const ultimo = Number(propiedades_().getProperty('MODULOS_TS') || 0);
@@ -189,7 +215,22 @@ function comandoProveedor_(e) {
   const ap = c.apagados.map(String).filter(function (x) { return /^[a-z0-9]{2,30}$/.test(x); }).slice(0, 80).sort();
   propiedades_().setProperty('MODULOS_APAGADOS', JSON.stringify(ap));
   propiedades_().setProperty('MODULOS_TS', String(Number(c.ts)));
-  return { ok: true, apagados: ap };
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(c.licenciaHasta || ''))) propiedades_().setProperty('LICENCIA_HASTA', String(c.licenciaHasta));   // v190
+  return { ok: true, apagados: ap, licenciaHasta: propiedades_().getProperty('LICENCIA_HASTA') || '' };
+}
+/** v190: la licencia también se hace cumplir en el servidor (antes solo en el navegador). A los 60 días de vencida
+ *  (la fecha la manda el proveedor firmada, con los módulos) solo se puede entrar, reportar accidentes y recibir
+ *  quejas, PQRS y solicitudes de datos; leer y descargar todo sigue igual. Nunca se borra nada. */
+const LIBRE_CON_LICENCIA_VENCIDA_ = ['reporte', 'pqrs', 'buzon', 'queja', 'habeas'];
+function licenciaBloquea_(ruta, e, metodo) {
+  if (metodo !== 'doPost') return null;
+  const h = String(propiedades_().getProperty('LICENCIA_HASTA') || ''); if (!h) return null;
+  const lim = new Date(h + 'T23:59:59-05:00').getTime() + 60 * 864e5; if (!(Date.now() > lim)) return null;
+  const b = cuerpoJson_(e) || {};
+  if (['entrar', 'cambiarMiClave', 'consulta', 'firmarActa'].indexOf(String(b.action)) !== -1) return null;
+  if (ruta === 'sgsst' && (b.action === 'guardar' || b.action === 'adjuntar') && LIBRE_CON_LICENCIA_VENCIDA_.indexOf(String(b.tipo || '')) !== -1) return null;
+  return { ok: false, codigoError: 'LICENCIA', error: 'La licencia del portal venció el ' + h
+      + ': está en solo lectura. Puedes ver y descargar todo y reportar accidentes; para registrar lo demás, renueva con tu proveedor.' };
 }
 /** ¿La petición es para escribir en un módulo apagado? */
 function moduloApagadoEn_(ruta, e, metodo) {
@@ -263,8 +304,8 @@ function exigirSesionObra_(ruta, e, metodo) {
   if (ruta === 'ats' && (r.error || !r.rol)) {
     try {
       if (metodo === 'doPost') { const b = JSON.parse((e.postData && e.postData.contents) || '{}');
-        if (b.action === 'agregarParticipantes' && b.clave && String(b.clave) === claveFirmaEnlace_(b.code)) return null; }
-      else { const q = e.parameter || {}; if (q.code && q.k && !q.action && String(q.k) === claveFirmaEnlace_(q.code)) return null; }
+        if (b.action === 'agregarParticipantes' && b.clave && igualPortal_(String(b.clave), claveFirmaEnlace_(b.code))) return null; }
+      else { const q = e.parameter || {}; if (q.code && q.k && !q.action && igualPortal_(String(q.k), claveFirmaEnlace_(q.code))) return null; }
     } catch (err) {}
   }
   if (r.error) return r.error;
@@ -415,7 +456,10 @@ function carpeta_() {
 function aleatorio_(n, alfabeto) {
   const a = alfabeto || 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
   let s = '';
-  for (let i = 0; i < n; i++) s += a.charAt(Math.floor(Math.random() * a.length));
+  // v190: aleatorio criptográfico (Math.random no sirve para claves)
+  let bytes = [];
+  while (bytes.length < n) bytes = bytes.concat(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Utilities.getUuid() + bytes.length));
+  for (let i = 0; i < n; i++) s += a.charAt(((bytes[i] + 256) % 256) % a.length);
   return s;
 }
 
@@ -937,7 +981,10 @@ function selloSecreto_() {
 }
 function selloHex_(b) { return b.map(function (x) { return ((x < 0 ? x + 256 : x).toString(16)).padStart(2, '0'); }).join(''); }
 function selloCodigo_(s) { return selloHex_(Utilities.computeHmacSha256Signature([s.huella, s.fecha, s.usuario, s.equipo, s.gps, s.ref].join('|'), selloSecreto_())); }
-function selloValido_(s, huella) { return !!(s && typeof s === 'object' && s.huella === huella && s.codigo === selloCodigo_(s)); }
+// v190: el sello vale solo para el registro donde se puso (no se puede trasladar a otro) y se compara en tiempo constante
+function selloValido_(s, huella, ref) { return !!(s && typeof s === 'object' && s.huella === huella && selloIgual_(s.codigo, selloCodigo_(s)) && (ref === undefined || !s.ref || s.ref === ref)); }
+function selloIgual_(a, b) { a = String(a || ''); b = String(b || ''); let d = a.length ^ b.length; for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i)
+    || 0) ^ (b.charCodeAt(i) || 0); return d === 0; }
 function ctxSello_(body, usuario, ref) {
   const d = (body && body._disp && typeof body._disp === 'object') ? body._disp : {}, g = d.gps || {};
   const gps = isFinite(g.lat) && isFinite(g.lon) && g.lat !== null && g.lon !== null ? Number(g.lat).toFixed(5) + ',' + Number(g.lon).toFixed(5) + (isFinite(g.prec) && g.prec !== null ? ' ±' + Math.round(g.prec) + ' m' : '') : '';
@@ -952,7 +999,7 @@ function sellarFirmas_(obj, ctx, prof) {
     if (/_sello$/.test(k) || k === '_disp') return;
     if (typeof v === 'string' && v.indexOf('data:image') === 0 && /firma|sig/i.test(k)) {
       const huella = selloHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, v));
-      if (selloValido_(obj[k + '_sello'], huella)) return;
+      if (selloValido_(obj[k + '_sello'], huella, ctx.ref)) return;
       const s = { fecha: new Date().toISOString(), usuario: ctx.usuario, equipo: ctx.equipo, gps: ctx.gps, ref: ctx.ref, huella: huella };
       s.codigo = selloCodigo_(s); obj[k + '_sello'] = s; n++;
     } else if (v && typeof v === 'object') n += sellarFirmas_(v, ctx, prof + 1);
@@ -1048,6 +1095,12 @@ function doPost(e) {
       if (body.opId && reg._appliedOps.indexOf(body.opId) !== -1) return jsonOut_({ ok: true, permitCode: code });
       const limpio = function (v, max) { return String(v == null ? '' : v).slice(0, max || 300); };
       const item = { tipo: n.tipo, quien: limpio(n.quien, 120), nota: limpio(n.nota, 500), en: new Date().toISOString() };
+      // v190: entrega de turno firmada por quien entrega y quien recibe (las imágenes van a la hoja Firmas, aquí solo la referencia)
+      if (n.tipo === 'turno' && /^data:image\//.test(String(n.firmaEntrega || '')) && /^data:image\//.test(String(n.firmaRecibe || ''))) {
+        const mapaT = [], fT = extraerFirmas_({ firmaEntrega: String(n.firmaEntrega), firmaRecibe: String(n.firmaRecibe) }, mapaT);
+        guardarFirmas_(code, mapaT);
+        item.entrega = limpio(n.entrega, 120); item.firmaEntrega = fT.firmaEntrega; item.firmaRecibe = fT.firmaRecibe;
+      }
       if (n.tipo === 'ampliar') {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(String(n.hastaFecha || '')) || !/^\d{2}:\d{2}$/.test(String(n.hastaHora || ''))) return jsonOut_({ ok: false, error: 'Indica la nueva fecha y hora de fin.' });
         // v148: la ampliación es hacia adelante y dentro de la jornada (máximo 24 h desde ahora).
@@ -1094,7 +1147,9 @@ function doPost(e) {
     if (body.status === 'ABIERTO' && body.firstSave === true) {
       const conNombre = (body.ejecutantes || []).filter(function (x) { return x && String(x.nombre || '').trim(); });
       if (!conNombre.length) return jsonOut_({ ok: false, error: 'El permiso necesita al menos un ejecutante.' });
-      if (/^PTC-|^PEC-|confin/i.test(code) && body.gases && !(body.gases.lecturas || []).length) return jsonOut_({ ok: false, error: 'Espacio confinado sin medición de gases: no se abre.' });
+      if ((/^PEC-|confin/i.test(code) || /confinad/i.test(String(typeof PERMISO_NOMBRE !== 'undefined' ? PERMISO_NOMBRE : ''))) && !(body.gases
+          && Array.isArray(body.gases.lecturas) && body.gases.lecturas.length)) return jsonOut_({ ok: false, error: 'Espacio confinado sin medición de gases: no se abre.' });
+          // v190: sin la clave «gases» tampoco abre
     }
 
     if (rowIndex === -1) {
@@ -1342,6 +1397,17 @@ function reconstruirDesdeEventos_() {
         actual.ejecutantes = (actual.ejecutantes || []).concat(JSON.parse(dataJson || '[]'));
         est.dataJson = JSON.stringify(actual);
       } catch (err) { /* evento ilegible; se conserva el estado anterior */ }
+    } else if (accion === 'NOVEDAD') {
+      // v190: ampliar, suspender, reanudar y entrega de turno también cambian el permiso
+      try {
+        const actual = JSON.parse(est.dataJson || '{}'), it = JSON.parse(dataJson || '{}');
+        actual.novedades = (actual.novedades || []).concat([it]).slice(-100);
+        if (it.tipo === 'ampliar' && it.hasta) { const p = String(it.hasta).split(' '); actual.hastaFecha = p[0]; actual.hastaHora = p[1] || actual.hastaHora; }
+        if (it.tipo === 'suspender') actual.suspendido = true;
+        if (it.tipo === 'reanudar') actual.suspendido = false;
+        if (it.tipo === 'turno' && it.quien) actual.responsableTrabajo = it.quien;
+        est.dataJson = JSON.stringify(actual);
+      } catch (err) {}
     } else if (accion === 'ABRIR' || accion === 'ACTUALIZAR' || accion === 'CERRAR' || accion === 'MIGRACION') {
       if (dataJson) est.dataJson = dataJson;
       if (accion === 'CERRAR') est.status = 'CERRADO';
@@ -1408,17 +1474,18 @@ function reconstruirPermisosDesdeEventos() {
   const filas = [];
   for (const code in estados) {
     const est = estados[code];
-    let responsable = '', sitio = '';
+    let responsable = '', sitio = '', hF = '', hH = '';
     try {
       const parsed = JSON.parse(est.dataJson || '{}');
       responsable = parsed.responsable || '';
       sitio = parsed.sitio || '';
+      hF = parsed.hastaFecha || ''; hH = parsed.hastaHora || '';   // v190: no se pierden la fecha y hora de fin
     } catch (err) { /* sin JSON legible */ }
-    filas.push([code, est.status, est.dataJson, est.updatedAt, est.openedAt, responsable, sitio]);
+    filas.push([code, est.status, est.dataJson, est.updatedAt, est.openedAt, responsable, sitio, hF, hH]);
   }
   sheet.clear();
-  sheet.appendRow(filaSegura_(['permitCode', 'status', 'dataJson', 'updatedAt', 'openedAt', 'responsable', 'sitio']));
-  if (filas.length) sheet.getRange(2, 1, filas.length, 7).setValues(filaSegura_(filas));
+  sheet.appendRow(filaSegura_(['permitCode', 'status', 'dataJson', 'updatedAt', 'openedAt', 'responsable', 'sitio', 'hastaFecha', 'hastaHora']));
+  if (filas.length) sheet.getRange(2, 1, filas.length, 9).setValues(filaSegura_(filas));
   SpreadsheetApp.flush();
   const msg = 'Reconstruidos ' + filas.length + ' permiso(s) desde la bitácora. La hoja anterior quedó como "Permisos-respaldo-' + sello + '".';
   console.log(msg);
@@ -2551,7 +2618,10 @@ function selloSecreto_() {
 }
 function selloHex_(b) { return b.map(function (x) { return ((x < 0 ? x + 256 : x).toString(16)).padStart(2, '0'); }).join(''); }
 function selloCodigo_(s) { return selloHex_(Utilities.computeHmacSha256Signature([s.huella, s.fecha, s.usuario, s.equipo, s.gps, s.ref].join('|'), selloSecreto_())); }
-function selloValido_(s, huella) { return !!(s && typeof s === 'object' && s.huella === huella && s.codigo === selloCodigo_(s)); }
+// v190: el sello vale solo para el registro donde se puso (no se puede trasladar a otro) y se compara en tiempo constante
+function selloValido_(s, huella, ref) { return !!(s && typeof s === 'object' && s.huella === huella && selloIgual_(s.codigo, selloCodigo_(s)) && (ref === undefined || !s.ref || s.ref === ref)); }
+function selloIgual_(a, b) { a = String(a || ''); b = String(b || ''); let d = a.length ^ b.length; for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i)
+    || 0) ^ (b.charCodeAt(i) || 0); return d === 0; }
 function ctxSello_(body, usuario, ref) {
   const d = (body && body._disp && typeof body._disp === 'object') ? body._disp : {}, g = d.gps || {};
   const gps = isFinite(g.lat) && isFinite(g.lon) && g.lat !== null && g.lon !== null ? Number(g.lat).toFixed(5) + ',' + Number(g.lon).toFixed(5) + (isFinite(g.prec) && g.prec !== null ? ' ±' + Math.round(g.prec) + ' m' : '') : '';
@@ -2566,7 +2636,7 @@ function sellarFirmas_(obj, ctx, prof) {
     if (/_sello$/.test(k) || k === '_disp') return;
     if (typeof v === 'string' && v.indexOf('data:image') === 0 && /firma|sig/i.test(k)) {
       const huella = selloHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, v));
-      if (selloValido_(obj[k + '_sello'], huella)) return;
+      if (selloValido_(obj[k + '_sello'], huella, ctx.ref)) return;
       const s = { fecha: new Date().toISOString(), usuario: ctx.usuario, equipo: ctx.equipo, gps: ctx.gps, ref: ctx.ref, huella: huella };
       s.codigo = selloCodigo_(s); obj[k + '_sello'] = s; n++;
     } else if (v && typeof v === 'object') n += sellarFirmas_(v, ctx, prof + 1);
@@ -2766,7 +2836,7 @@ function reconstruirDesdeEventos_() {
       obras[clave].permisosJson = d.nuevo || '[]';
     } else if (entidad === 'REGISTRO' && (accion === 'GUARDAR_REGISTRO' || accion === 'MIGRACION')) {
       const partes = String(clave).split('|');
-      registros[clave] = { obraId: partes[0], fecha: partes[1], dataJson: dataJson, updatedAt: ts };
+      registros[clave] = { obraId: partes[0], fecha: fechaISO_(partes[1]), dataJson: dataJson, updatedAt: ts };
     }
   }
   return { obras: obras, registros: registros };
@@ -2885,11 +2955,13 @@ function reconstruirDesdeEventos() {
   const filasRegs = [];
   for (const clave in esperado.registros) {
     const r = esperado.registros[clave];
-    filasRegs.push([r.obraId, r.fecha, r.dataJson, r.updatedAt]);
+    // v190: las 6 columnas (antes se perdían cantidad y verificador) y la fecha en formato AAAA-MM-DD
+    let dj = {}; try { dj = JSON.parse(r.dataJson || '{}') || {}; } catch (err) {}
+    filasRegs.push([r.obraId, fechaISO_(r.fecha), r.dataJson, r.updatedAt, (dj.trabajadores || []).length, (dj.verificador && dj.verificador.nombre) || '']);
   }
   hojaRegs.clear();
-  hojaRegs.appendRow(filaSegura_(['obraId', 'fecha', 'dataJson', 'updatedAt']));
-  if (filasRegs.length) hojaRegs.getRange(2, 1, filasRegs.length, 4).setValues(filaSegura_(filasRegs));
+  hojaRegs.appendRow(filaSegura_(['obraId', 'fecha', 'dataJson', 'updatedAt', 'cantidad', 'verificador']));
+  if (filasRegs.length) hojaRegs.getRange(2, 1, filasRegs.length, 6).setValues(filaSegura_(filasRegs));
 
   SpreadsheetApp.flush();
   const msg = 'Reconstruidas ' + filasObras.length + ' obra(s) y ' + filasRegs.length +
@@ -3188,6 +3260,24 @@ function borrarFilasDe_(sheet, code) {
   }
 }
 
+/** v190: escribe la versión nueva del contenido y SOLO después borra la anterior (antes se borraba primero:
+ *  si la escritura fallaba por un corte o el libro lleno, el ATS se perdía). */
+function reemplazarTrozos_(datos, code, json, ahora) {
+  const viejas = filasPorValor_(datos, 1, code);
+  const trozos = trocear_(code, json);
+  datos.getRange(datos.getLastRow() + 1, 1, trozos.length, 4)
+    .setValues(filaSegura_(trozos.map(function (t) { return [code, t.key, "'" + t.texto, ahora]; })));
+  SpreadsheetApp.flush();
+  viejas.sort(function (a, b) { return b - a; });
+  let i = 0;
+  while (i < viejas.length) {
+    let inicio = viejas[i], cuantas = 1;
+    while (i + cuantas < viejas.length && viejas[i + cuantas] === inicio - 1) { inicio--; cuantas++; }
+    datos.deleteRows(inicio, cuantas);
+    i += cuantas;
+  }
+}
+
 /* ================= BITÁCORA ================= */
 
 function registrarEvento_(code, accion, resultado, detalle, opId, version, resumen) {
@@ -3219,19 +3309,21 @@ function trocear_(clave, texto) {
   return out;
 }
 /** Reensambla trozos {key, texto} (pueden venir desordenados). */
+// v192: igual que en sgsst — vale solo la última versión escrita (si un reemplazo se cortó a mitad)
 function reensamblar_(filas) {
-  const mapa = {}, partes = {};
+  const mapa = {}, partes = {}, ultima = {};
   filas.forEach(function (f) {
-    const key = String(f.key);
-    const pos = key.indexOf('~');
-    if (pos === -1) { mapa[key] = f.texto; return; }
-    const base = key.substring(0, pos);
-    const n = parseInt(key.substring(pos + 1).split('/')[0], 10) || 1;
-    (partes[base] = partes[base] || []).push({ n: n, texto: f.texto });
+    const key = String(f.key), pos = key.indexOf('~');
+    if (pos === -1) { mapa[key] = f.texto; ultima[key] = 'uno'; return; }
+    const base = key.substring(0, pos), resto = key.substring(pos + 1).split('/'), n = parseInt(resto[0], 10) || 1, total = parseInt(resto[1], 10) || 0;
+    (partes[base] = partes[base] || []).push({ n: n, total: total, texto: f.texto });
+    ultima[base] = 'trozos' + total;
   });
   for (const base in partes) {
-    partes[base].sort(function (a, b) { return a.n - b.n; });
-    { const u = {}; partes[base].forEach(function (p) { u[p.n] = p.texto; }); mapa[base] = Object.keys(u).map(Number).sort(function (a, b) { return a - b; }).map(function (n) { return u[n]; }).join(''); }   // v144: trozos repetidos: vale el último
+    if (ultima[base] === 'uno') continue;   // lo último escrito fue en una sola celda
+    const total = parseInt(ultima[base].slice(6), 10) || 0, ult = {};
+    partes[base].forEach(function (p) { if (!total || p.total === total) ult[p.n] = p.texto; });
+    mapa[base] = Object.keys(ult).map(Number).sort(function (a, b) { return a - b; }).map(function (n) { return ult[n]; }).join('');
   }
   return mapa;
 }
@@ -3331,7 +3423,9 @@ function resumir_(ats) {
     // v148: el auditor ve en la hoja si el ATS quedó incompleto (peligros sin control, participantes o firmas finales sin firmar)
     pendientes: (function () {
       const f = [];
-      const sinCtl = tareas.reduce(function (a, t) { return a + (t.peligros || []).filter(function (p) { return !(p.controles || []).length && !texto_(p.control || p.controlesOtro).trim(); }).length; }, 0);
+      const sinCtl = tareas.reduce(function (a, t) { return a + (t.peligros || []).filter(function (p) { return !(Array.isArray(p.ctrls) && p.ctrls.some(function (c) { return c
+          && c.on; })) && !(Array.isArray(p.extra) && p.extra.length) && !(p.controles || []).length && !texto_(p.control || p.controlesOtro).trim(); }).length; }, 0);
+          // v190: igual que filasPeligros_ (ctrls marcados y extra)
       if (sinCtl) f.push(sinCtl + ' peligro(s) sin control');
       const sinF = part.filter(function (p) { return !firmado(p.firma); }).length; if (sinF) f.push(sinF + ' participante(s) sin firma');
       ['lider', 'jefe', 'sst'].forEach(function (k) { if (!firmado(((ats.firmas || {})[k] || {}).firma)) f.push('falta firma ' + k); });
@@ -3383,7 +3477,10 @@ function selloSecreto_() {
 }
 function selloHex_(b) { return b.map(function (x) { return ((x < 0 ? x + 256 : x).toString(16)).padStart(2, '0'); }).join(''); }
 function selloCodigo_(s) { return selloHex_(Utilities.computeHmacSha256Signature([s.huella, s.fecha, s.usuario, s.equipo, s.gps, s.ref].join('|'), selloSecreto_())); }
-function selloValido_(s, huella) { return !!(s && typeof s === 'object' && s.huella === huella && s.codigo === selloCodigo_(s)); }
+// v190: el sello vale solo para el registro donde se puso (no se puede trasladar a otro) y se compara en tiempo constante
+function selloValido_(s, huella, ref) { return !!(s && typeof s === 'object' && s.huella === huella && selloIgual_(s.codigo, selloCodigo_(s)) && (ref === undefined || !s.ref || s.ref === ref)); }
+function selloIgual_(a, b) { a = String(a || ''); b = String(b || ''); let d = a.length ^ b.length; for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i)
+    || 0) ^ (b.charCodeAt(i) || 0); return d === 0; }
 function ctxSello_(body, usuario, ref) {
   const d = (body && body._disp && typeof body._disp === 'object') ? body._disp : {}, g = d.gps || {};
   const gps = isFinite(g.lat) && isFinite(g.lon) && g.lat !== null && g.lon !== null ? Number(g.lat).toFixed(5) + ',' + Number(g.lon).toFixed(5) + (isFinite(g.prec) && g.prec !== null ? ' ±' + Math.round(g.prec) + ' m' : '') : '';
@@ -3398,7 +3495,7 @@ function sellarFirmas_(obj, ctx, prof) {
     if (/_sello$/.test(k) || k === '_disp') return;
     if (typeof v === 'string' && v.indexOf('data:image') === 0 && /firma|sig/i.test(k)) {
       const huella = selloHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, v));
-      if (selloValido_(obj[k + '_sello'], huella)) return;
+      if (selloValido_(obj[k + '_sello'], huella, ctx.ref)) return;
       const s = { fecha: new Date().toISOString(), usuario: ctx.usuario, equipo: ctx.equipo, gps: ctx.gps, ref: ctx.ref, huella: huella };
       s.codigo = selloCodigo_(s); obj[k + '_sello'] = s; n++;
     } else if (v && typeof v === 'object') n += sellarFirmas_(v, ctx, prof + 1);
@@ -3492,10 +3589,7 @@ function doPost(e) {
 
     // 2) Contenido, troceado. Se reemplaza la versión anterior completa.
     const datos = getDatosSheet_();
-    borrarFilasDe_(datos, code);
-    const trozos = trocear_(code, JSON.stringify(sinFirmas));
-    datos.getRange(datos.getLastRow() + 1, 1, trozos.length, 4)
-      .setValues(filaSegura_(trozos.map(function (t) { return [code, t.key, "'" + t.texto, ahora]; })));
+    reemplazarTrozos_(datos, code, JSON.stringify(sinFirmas), ahora);   // v190: primero escribe, después borra lo viejo
 
     // 3) Peligros para indicadores.
     const hp = getPeligrosSheet_();
@@ -3600,10 +3694,7 @@ function agregarParticipantes_(body) {
     actual.version = version;
 
     guardarFirmas_(code, mapaFirmas);
-    borrarFilasDe_(datos, code);
-    const trozos = trocear_(code, JSON.stringify(actual));
-    datos.getRange(datos.getLastRow() + 1, 1, trozos.length, 4)
-      .setValues(filaSegura_(trozos.map(function (t) { return [code, t.key, "'" + t.texto, ahora]; })));
+    reemplazarTrozos_(datos, code, JSON.stringify(actual), ahora);   // v190: primero escribe, después borra lo viejo
 
     const r = resumir_(actual);
     sheet.getRange(filas[0], 1, 1, 16).setValues(filaSegura_([[code, version, prev[2], prev[3], prev[4], prev[5], prev[6], prev[7],
@@ -3682,10 +3773,7 @@ function cerrarAts_(body) {
     actual.version = version;
 
     guardarFirmas_(code, mapaFirmas);
-    borrarFilasDe_(datos, code);
-    const trozos = trocear_(code, JSON.stringify(actual));
-    datos.getRange(datos.getLastRow() + 1, 1, trozos.length, 4)
-      .setValues(filaSegura_(trozos.map(function (t) { return [code, t.key, "'" + t.texto, ahora]; })));
+    reemplazarTrozos_(datos, code, JSON.stringify(actual), ahora);   // v190: primero escribe, después borra lo viejo
 
     // Primero la versión y la fecha; el estado al final: si algo falla antes,
     // el ATS no aparece como cerrado sin tener su cierre escrito.
@@ -4139,17 +4227,21 @@ function trocear_(clave, texto) {
   for (let i = 0; i < total; i++) out.push({ key: clave + '~' + (i + 1) + '/' + total, texto: texto.substr(i * MAX_CHARS_CELDA, MAX_CHARS_CELDA) });
   return out;
 }
+// v192: igual que en sgsst — vale solo la última versión escrita (si un reemplazo se cortó a mitad)
 function reensamblar_(filas) {
-  const mapa = {}, partes = {};
+  const mapa = {}, partes = {}, ultima = {};
   filas.forEach(function (f) {
     const key = String(f.key), pos = key.indexOf('~');
-    if (pos === -1) { mapa[key] = f.texto; return; }
-    const base = key.substring(0, pos), n = parseInt(key.substring(pos + 1).split('/')[0], 10) || 1;
-    (partes[base] = partes[base] || []).push({ n: n, texto: f.texto });
+    if (pos === -1) { mapa[key] = f.texto; ultima[key] = 'uno'; return; }
+    const base = key.substring(0, pos), resto = key.substring(pos + 1).split('/'), n = parseInt(resto[0], 10) || 1, total = parseInt(resto[1], 10) || 0;
+    (partes[base] = partes[base] || []).push({ n: n, total: total, texto: f.texto });
+    ultima[base] = 'trozos' + total;
   });
   for (const base in partes) {
-    partes[base].sort(function (a, b) { return a.n - b.n; });
-    { const u = {}; partes[base].forEach(function (p) { u[p.n] = p.texto; }); mapa[base] = Object.keys(u).map(Number).sort(function (a, b) { return a - b; }).map(function (n) { return u[n]; }).join(''); }   // v144: trozos repetidos: vale el último
+    if (ultima[base] === 'uno') continue;   // lo último escrito fue en una sola celda
+    const total = parseInt(ultima[base].slice(6), 10) || 0, ult = {};
+    partes[base].forEach(function (p) { if (!total || p.total === total) ult[p.n] = p.texto; });
+    mapa[base] = Object.keys(ult).map(Number).sort(function (a, b) { return a - b; }).map(function (n) { return ult[n]; }).join('');
   }
   return mapa;
 }
@@ -4314,7 +4406,10 @@ function selloSecreto_() {
 }
 function selloHex_(b) { return b.map(function (x) { return ((x < 0 ? x + 256 : x).toString(16)).padStart(2, '0'); }).join(''); }
 function selloCodigo_(s) { return selloHex_(Utilities.computeHmacSha256Signature([s.huella, s.fecha, s.usuario, s.equipo, s.gps, s.ref].join('|'), selloSecreto_())); }
-function selloValido_(s, huella) { return !!(s && typeof s === 'object' && s.huella === huella && s.codigo === selloCodigo_(s)); }
+// v190: el sello vale solo para el registro donde se puso (no se puede trasladar a otro) y se compara en tiempo constante
+function selloValido_(s, huella, ref) { return !!(s && typeof s === 'object' && s.huella === huella && selloIgual_(s.codigo, selloCodigo_(s)) && (ref === undefined || !s.ref || s.ref === ref)); }
+function selloIgual_(a, b) { a = String(a || ''); b = String(b || ''); let d = a.length ^ b.length; for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i)
+    || 0) ^ (b.charCodeAt(i) || 0); return d === 0; }
 function ctxSello_(body, usuario, ref) {
   const d = (body && body._disp && typeof body._disp === 'object') ? body._disp : {}, g = d.gps || {};
   const gps = isFinite(g.lat) && isFinite(g.lon) && g.lat !== null && g.lon !== null ? Number(g.lat).toFixed(5) + ',' + Number(g.lon).toFixed(5) + (isFinite(g.prec) && g.prec !== null ? ' ±' + Math.round(g.prec) + ' m' : '') : '';
@@ -4329,7 +4424,7 @@ function sellarFirmas_(obj, ctx, prof) {
     if (/_sello$/.test(k) || k === '_disp') return;
     if (typeof v === 'string' && v.indexOf('data:image') === 0 && /firma|sig/i.test(k)) {
       const huella = selloHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, v));
-      if (selloValido_(obj[k + '_sello'], huella)) return;
+      if (selloValido_(obj[k + '_sello'], huella, ctx.ref)) return;
       const s = { fecha: new Date().toISOString(), usuario: ctx.usuario, equipo: ctx.equipo, gps: ctx.gps, ref: ctx.ref, huella: huella };
       s.codigo = selloCodigo_(s); obj[k + '_sello'] = s; n++;
     } else if (v && typeof v === 'object') n += sellarFirmas_(v, ctx, prof + 1);
@@ -5018,7 +5113,10 @@ function selloSecreto_() {
 }
 function selloHex_(b) { return b.map(function (x) { return ((x < 0 ? x + 256 : x).toString(16)).padStart(2, '0'); }).join(''); }
 function selloCodigo_(s) { return selloHex_(Utilities.computeHmacSha256Signature([s.huella, s.fecha, s.usuario, s.equipo, s.gps, s.ref].join('|'), selloSecreto_())); }
-function selloValido_(s, huella) { return !!(s && typeof s === 'object' && s.huella === huella && s.codigo === selloCodigo_(s)); }
+// v190: el sello vale solo para el registro donde se puso (no se puede trasladar a otro) y se compara en tiempo constante
+function selloValido_(s, huella, ref) { return !!(s && typeof s === 'object' && s.huella === huella && selloIgual_(s.codigo, selloCodigo_(s)) && (ref === undefined || !s.ref || s.ref === ref)); }
+function selloIgual_(a, b) { a = String(a || ''); b = String(b || ''); let d = a.length ^ b.length; for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i)
+    || 0) ^ (b.charCodeAt(i) || 0); return d === 0; }
 function ctxSello_(body, usuario, ref) {
   const d = (body && body._disp && typeof body._disp === 'object') ? body._disp : {}, g = d.gps || {};
   const gps = isFinite(g.lat) && isFinite(g.lon) && g.lat !== null && g.lon !== null ? Number(g.lat).toFixed(5) + ',' + Number(g.lon).toFixed(5) + (isFinite(g.prec) && g.prec !== null ? ' ±' + Math.round(g.prec) + ' m' : '') : '';
@@ -5033,7 +5131,7 @@ function sellarFirmas_(obj, ctx, prof) {
     if (/_sello$/.test(k) || k === '_disp') return;
     if (typeof v === 'string' && v.indexOf('data:image') === 0 && /firma|sig/i.test(k)) {
       const huella = selloHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, v));
-      if (selloValido_(obj[k + '_sello'], huella)) return;
+      if (selloValido_(obj[k + '_sello'], huella, ctx.ref)) return;
       const s = { fecha: new Date().toISOString(), usuario: ctx.usuario, equipo: ctx.equipo, gps: ctx.gps, ref: ctx.ref, huella: huella };
       s.codigo = selloCodigo_(s); obj[k + '_sello'] = s; n++;
     } else if (v && typeof v === 'object') n += sellarFirmas_(v, ctx, prof + 1);
@@ -5743,7 +5841,7 @@ function modulo_sgsst_() {
    Avisos diarios por correo: se programan solos (v136). Para apagarlos: propiedad AVISOS_APAGADOS = 1.
    ============================================================ */
 
-const VERSION_SGSST = 'v173';   // la muestra el panel del asesor para saber qué clientes están desactualizados
+const VERSION_SGSST = 'v192';   // la muestra el panel del asesor para saber qué clientes están desactualizados
 const API_TOKEN = tokenPortal_();
 const CORREOS_AVISO = correosPortal_();
 // Otras hojas que se copian en el respaldo semanal junto con esta (permisos, ATS,
@@ -5817,8 +5915,15 @@ const TIPOS_GEN = {
       'nSeguimientos', 'ultimoCumple', 'estado', 'fechaCierre', 'motivoCierre', 'estabilidad'],
     largos: ['restricciones'], largoMax: 1500, saltos: true },
   // v169 · Presupuesto del SG-SST (uno por año, con sus rubros) y lo que se gasta contra cada rubro (estándar 1.1.3).
+  // v175 · Decreto 1040 de 2026 (acoso, violencia basada en género y discriminación): el cumplimiento de la empresa.
+  cumple1040: { hoja: 'Decreto 1040 (cumplimiento)', titulo: 'anio', fecha: 'actualizado1040', estado: '', responsable: 'responsable', vence: '',
+    campos: ['anio', 'politicaParticipativa', 'politicaFirmada', 'politicaPublicada', 'protocolo', 'canales', 'designacion', 'responsable',
+      'reglamento', 'contratos', 'socializacion', 'capacitacion', 'estadistica', 'actualizado1040'] },
   presupuesto: { hoja: 'Presupuesto SG-SST', titulo: 'anio', fecha: 'fechaAprobacion', estado: 'estado', responsable: 'responsable', vence: '',
     campos: ['anio', 'responsable', 'aprobadoPor', 'fechaAprobacion', 'estado', 'totalPresupuestado', 'rubros'] },
+  // v174 · Tareas y recordatorios propios (calendario de Gestión): cada quien anota lo suyo y el correo diario se lo recuerda.
+  tarea: { hoja: 'Tareas y recordatorios', titulo: 'titulo', fecha: 'fecha', estado: 'estado', responsable: 'responsable', vence: '',
+    campos: ['titulo', 'fecha', 'hora', 'recordar', 'notas', 'responsable', 'usuario', 'estado'] },
   gasto: { hoja: 'Gastos SG-SST', titulo: 'concepto', fecha: 'fecha', estado: 'rubro', responsable: 'proveedor', vence: '',
     campos: ['anio', 'rubroId', 'rubro', 'fecha', 'concepto', 'valor', 'proveedor', 'soporte'] },
   ausencia: { hoja: 'Ausentismo', titulo: 'nombre', fecha: 'inicio', estado: 'causa', responsable: 'cargo', vence: '',
@@ -5881,7 +5986,7 @@ const TIPOS_GEN = {
   cliente: { hoja: 'Clientes del asesor', titulo: 'nombre', fecha: 'ultimaVisita', estado: 'estado', responsable: 'contacto', vence: 'proximaVisita',
     campos: ['nombre', 'nit', 'ciudad', 'actividad', 'trabajadores', 'claseRiesgo', 'grupo0312', 'contacto', 'correo', 'telefono', 'sitio', 'codigo', 'ultimaVisita', 'proximaVisita', 'puntaje', 'tareasAbiertas', 'tareasVencidas', 'sincronizado', 'versionServidor', 'estado', 'tareasCerradas',
       // v116: configuración publicada desde la consola y vigilancia diaria de su servidor
-      'publicado', 'modulosOn', 'modulosTotal', 'plan', 'estadoServidor', 'detalleServidor', 'revisadoServidor', 'apagadosServidor', 'usoServidor', 'guiaServidor'] },
+      'publicado', 'modulosOn', 'modulosTotal', 'plan', 'estadoServidor', 'detalleServidor', 'revisadoServidor', 'apagadosServidor', 'usoServidor', 'guiaServidor', 'erroresServidor'] },
   plantillainsp: { hoja: 'Listas de chequeo', titulo: 'nombre', fecha: '', estado: 'activa', responsable: 'reemplaza', vence: '',
     campos: ['nombre', 'icono', 'frecuencia', 'preoperacional', 'reemplaza', 'activa', 'vencimientosTexto', 'itemsTexto'], largos: ['vencimientosTexto', 'itemsTexto'], largoMax: 6000, saltos: true },
   proginsp: { hoja: 'Programa de inspecciones', titulo: 'titulo', fecha: '', estado: 'tipoInspeccion', responsable: 'responsable', vence: '',
@@ -5967,7 +6072,9 @@ const AVISO_GEN = { habeas: 'Responder solicitud de datos personales (Ley 1581)'
   respel: 'Reportar el año anterior en el Registro Único Ambiental (RUA) como generador de RESPEL (fecha según el último dígito del NIT · Res. 0839 de 2023)' };
 const TIPOS = ['trabajador', 'reporte', 'accion', 'mes', 'equipo', 'inspeccion', 'comite', 'reunion', 'queja', 'auditoria'].concat(Object.keys(TIPOS_GEN));
 /* De una queja solo se aceptan estos campos; todo lo demás va dentro de "cifrado". */
-const CAMPOS_QUEJA = ['codigo', 'fechaRecepcion', 'etapa', 'estado', 'fechaCierre', 'inicioEtapa', 'venceEtapa', 'venceTotal', 'cifrado'];
+// v175: Decreto 1040 de 2026 (solo fechas y una marca, fuera del cifrado)
+const CAMPOS_QUEJA = [
+  'codigo', 'fechaRecepcion', 'etapa', 'estado', 'fechaCierre', 'inicioEtapa', 'venceEtapa', 'venceTotal', 'cifrado', 'medSolicitud', 'medAdopcion', 'medSexual', 'protegeHasta'];
 const COLS_REG = ['id', 'tipo', 'version', 'estado', 'fecha', 'titulo', 'responsable', 'vence', 'resumen', 'createdAt', 'updatedAt', 'borrado'];
 const MAX_CHARS_CELDA = 32000;   // v142: tope de Excel por celda (el respaldo .xlsx no trunca los trozos)
 
@@ -6070,6 +6177,7 @@ function sumarHabiles_(iso, n) { let d = iso, k = 0; while (k < n) { d = sumarDi
 
 /* ================= BITÁCORA E IDEMPOTENCIA ================= */
 function registrarEvento_(id, accion, resultado, detalle, opId, version, tipo) {
+  if (resultado === 'APLICADO') { const cP = cacheScript_(); if (cP) try { cP.put('pend:gen', String(Date.now()) + Math.random(), 21600); } catch (e) {} }   // v191: lo pendiente se vuelve a calcular
   try {
     const fila = [new Date(), celda_(String(id || '').slice(0, 120)), accion, resultado, celda_(String(detalle || '').slice(0, 2000)), celda_(String(opId || '').slice(0, 120)), version || '', celda_(String(tipo || '').slice(0, 40))];   // v145: nada sin limpiar en la bitácora
     const quien = etiquetaUsuario_();
@@ -6132,14 +6240,15 @@ function opIdYaAplicado_(opId) {
        individuales los ven solo Administrador y SST. */
 const ROLES = { admin: 'Administrador', sst: 'SST (todo el SG-SST)', supervisor: 'Supervisor / campo', comite: 'Integrante de comité', consulta: 'Solo consulta (gerencia, auditor)' };
 const ESCRIBE_ROL = {
-  supervisor: ['reporte', 'inspeccion', 'equipo', 'accion', 'simulacro', 'ingreso', 'entrega', 'solrepo', 'dotacion', 'dotaperfil', 'induccion', 'siniestro', 'preop', 'preopsalud', 'encpeligro', 'plantillaform'],
-  comite: ['reunion', 'queja', 'buzon', 'comite', 'informecc', 'accion', 'reporte', 'inspeccion', 'proginsp', 'preop', 'preopsalud', 'encpeligro'],
-  consulta: ['revision', 'aprobrec']   // v148: la alta dirección firma su revisión y aprueba recursos (Dec. 1072, art. 2.2.4.6.31; estándar 1.1.3)
+  supervisor: ['tarea', 'reporte', 'inspeccion', 'equipo', 'accion', 'simulacro', 'ingreso', 'entrega', 'solrepo', 'dotacion', 'dotaperfil', 'induccion', 'siniestro', 'preop', 'preopsalud', 'encpeligro', 'plantillaform'],
+  comite: ['tarea', 'cumple1040', 'reunion', 'queja', 'buzon', 'comite', 'informecc', 'accion', 'reporte', 'inspeccion', 'proginsp', 'preop', 'preopsalud', 'encpeligro'],
+  consulta: ['tarea', 'revision', 'aprobrec']   // v148: la alta dirección firma su revisión y aprueba recursos (Dec. 1072, art. 2.2.4.6.31; estándar 1.1.3)
 };
 const LIBRE_SIN_SESION = ['reporte', 'accion', 'preop', 'preopsalud', 'encresp', 'encpeligro', 'induccion', 'pqrs', 'buzon', 'habeas'];   // v162: habeas = solicitudes de derechos del titular   // crear (no editar) sin usuario (el preoperacional lo llena quien usa el equipo; encresp: el cliente responde la encuesta del enlace, ver validarRespuestaEnc_; pqrs: v109, la arma el servidor con limpiarPqrsPublica_)
 const SOLO_SST = ['examen', 'ausencia', 'perfil', 'sve', 'pvecaso', 'psico', 'preopsalud', 'cliente', 'habeas', 'reintegro'];   // v169: reintegro   // salud individual y conexiones a clientes
 const ITER_USUARIO = 150000;
-const USR_COLS = ['usuario', 'nombre', 'cedula', 'cargo', 'rol', 'correo', 'activo', 'salt', 'iter', 'hash', 'debeCambiar', 'sesionDesde', 'intentos', 'bloqueadoHasta', 'ultimoIngreso', 'creado', 'actualizado', 'comites'];   // v148: comites al final (las hojas viejas la ganan sola)
+const USR_COLS = ['usuario', 'nombre', 'cedula', 'cargo', 'rol', 'correo', 'activo', 'salt', 'iter', 'hash', 'debeCambiar', 'sesionDesde', 'intentos', 'bloqueadoHasta',
+    'ultimoIngreso', 'creado', 'actualizado', 'comites', 'sedes'];   // v148: comites al final (las hojas viejas la ganan sola)
 const HORAS_SESION = { personal: 24 * 30, compartido: 12, sensible: 12 };   // v142: admin y SST (ven salud) 12 h
 
 /* Contexto de la petición en curso (se reinicia en cada doGet/doPost). */
@@ -6151,7 +6260,9 @@ var LOCK_TOMADO_ = 0;
    quejas de convivencia) y cada consulta queda en la bitácora con su nombre. Se puede revocar en cualquier momento.
    En las propiedades solo se guarda la huella del enlace, no el enlace. */
 const GRUPOS_AUDITOR_ = { personal: ['trabajador', 'induccion'], inspecciones: ['inspeccion', 'equipo', 'proginsp'], reportes: ['reporte', 'accion'], plan: ['plananual', 'mes', 'politica'],
-  peligros: ['peligro', 'revmatriz', 'legal'], comites: ['comite', 'reunion'], epp: ['entrega', 'eppcargo'], emergencias: ['emergencia', 'simulacro'], documentos: ['documento'], auditorias: ['auditoria', 'revision', 'evid0312'], contratistas: ['contratista', 'proveedor'] };
+  peligros: ['peligro', 'revmatriz', 'legal'], comites: ['comite', 'reunion'], epp: ['entrega', 'eppcargo'], emergencias: ['emergencia', 'simulacro'], documentos: ['documento'],
+      auditorias: ['auditoria', 'revision', 'evid0312'], contratistas: ['contratista', 'proveedor'],
+  ambiental: ['aspecto', 'residuo', 'consumo', 'medicion'], quimicos: ['sustancia', 'gestquim'], programas: ['programa', 'plananual'] };   // v191
 function enlacesAuditor_() { try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('ENLACES_AUDITOR') || '[]'); } catch (e) { return []; } }
 function guardarEnlacesAuditor_(l) { PropertiesService.getScriptProperties().setProperty('ENLACES_AUDITOR', JSON.stringify(l.slice(-40))); }
 function huellaAuditor_(t) { return hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, 'aud|' + String(t), Utilities.Charset.UTF_8)); }
@@ -6204,7 +6315,8 @@ function usuariosSheet_(crear) {
   const ss = libro_();
   let s = ss.getSheetByName('Usuarios');
   if (!s && crear) { s = hoja_('Usuarios', USR_COLS); }
-  if (s && s.getLastColumn() < USR_COLS.length) s.getRange(1, USR_COLS.length).setValue(USR_COLS[USR_COLS.length - 1]);   // v148
+  if (s && s.getLastColumn() < USR_COLS.length) for (let c = s.getLastColumn() + 1; c <= USR_COLS.length; c++) s.getRange(1, c).setValue(USR_COLS[c - 1]);
+      // v148, v191: columnas nuevas al final   // v148
   return s;
 }
 function modoUsuarios_() { const s = usuariosSheet_(false); return !!(s && s.getLastRow() >= 2); }
@@ -6304,8 +6416,10 @@ function puedeEscribir_(tipo, accion, existe) {
 }
 /* v134: contra spam en lo que se crea sin usuario (reportes, PQRS, preoperacional, buzón…):
    envíos hechos en menos de 1,5 s desde que abrió la página (robot) y más de 40 por tipo cada 10 minutos. */
+/** v190: con usuario pero sin permiso propio para ese tipo (p. ej. «consulta» creando un reporte) vale como sin usuario. */
+function comoPublico_(tipo) { return !CTX_.u || !(esSst_() || (ESCRIBE_ROL[CTX_.u.rol] || []).indexOf(tipo) !== -1); }
 function antiSpam_(tipo, body, existe) {
-  if (!CTX_.modo || CTX_.u || existe || body.action !== 'guardar' || LIBRE_SIN_SESION.indexOf(tipo) === -1) return null;
+  if (!CTX_.modo || !comoPublico_(tipo) || existe || body.action !== 'guardar' || LIBRE_SIN_SESION.indexOf(tipo) === -1) return null;
   if (body._ms != null && Number(body._ms) < 1500) return { ok: false, codigoError: 'SPAM', error: 'Envío demasiado rápido. Revisa los datos y vuelve a enviar.' };
   // v145: lo que llega sin usuario no puede pesar de más ni traer campos que solo pone el área SST
   // (estado, origen del asesor, investigación, reportes a la ARL…): se quitan antes de guardar.
@@ -6342,8 +6456,10 @@ function autorizacionSalud_(tipo, d) {
   const ced = texto_(d.cedula).replace(/\D/g, '');
   if (ced) {
     try {
-      const sh = regSheet_(), m = sh.getLastRow();
-      if (m > 1) { const f = sh.getRange(2, 1, m - 1, 12).getValues().filter(function (r) { if (r[1] !== 'trabajador' || r[11]) return false; try { return String(JSON.parse(r[8] || '{}').cedula || '').replace(/\\D/g, '') === ced; } catch (e) { return false; } })[0];   // v145: cédula con o sin puntos
+      const sh = regSheet_(), m = sh.getLastRow(), fT = filasTrabajadorPorCedula_(ced);   // v191: con TextFinder
+      if (fT && fT.length) { const res = JSON.parse(fT[0][8] || '{}'); if (res.autorizacion && res.autorizacion.sensibles === true) { d.autorizaSalud = true; return null; } }
+      else if (fT === null && m > 1) { const f = sh.getRange(2, 1, m - 1, 12).getValues().filter(function (r) { if (r[1] !== 'trabajador' || r[11]) return false; try { return String(JSON.parse(r[8]
+          || '{}').cedula || '').replace(/\D/g, '') === ced; } catch (e) { return false; } })[0];   // v145: cédula con o sin puntos
         if (f) { const res = JSON.parse(f[8] || '{}'); if (res.autorizacion && res.autorizacion.sensibles === true) { d.autorizaSalud = true; return null; } } }
     } catch (e) {}
   }
@@ -6376,10 +6492,15 @@ function quorumActa_(as) {
 }
 /** v148: SST con usuario de verdad. Sin usuarios creados la clave del portal es pública: nadie ve lo médico. */
 function sstConSesion_() { return !!(CTX_.modo && CTX_.u && (CTX_.u.rol === 'admin' || CTX_.u.rol === 'sst')); }
-/** v148: las actas del Comité de Convivencia solo las leen el comité y SST (Res. 3461 de 2025, art. 8). */
-function actaReservada_(tipo, res) { return tipo === 'reunion' && String((res && res.comite) || '').toLowerCase() === 'convivencia' && !(CTX_.modo && CTX_.u && (esSst_() || (CTX_.u.rol === 'comite' && deConvivencia_()))); }
-/** v148: un integrante del COPASST o de Emergencias no ve lo de Convivencia. Si al usuario no se le marcó ningún comité, vale como antes. */
-function deConvivencia_() { const c = String((CTX_.u && CTX_.u.comites) || '').trim(); return !c || c.split(',').indexOf('convivencia') !== -1; }
+/** v148: las actas del Comité de Convivencia solo las leen el comité y SST (Res. 3461 de 2025, art. 8).
+ *  v190: también sus compromisos en el plan de acción (antes los veía todo el que viera el plan y los auditores). */
+function actaReservada_(tipo, res) { return ((tipo === 'reunion' && String((res && res.comite) || '').toLowerCase() === 'convivencia') || (tipo === 'accion'
+    && /convivencia/i.test(String((res && res.origen) || '')))) && !(CTX_.modo && CTX_.u && (esSst_() || (CTX_.u.rol === 'comite' && deConvivencia_()))); }
+/** v148: un integrante del COPASST o de Emergencias no ve lo de Convivencia. v190: si al usuario no se le marcó ningún comité, NO entra a Convivencia (antes sí). */
+/** v190: ¿esta fila de Registros es un acta reservada de Convivencia para quien pregunta? */
+function filaReservada_(r) { let res = {}; try { res = JSON.parse(r.resumen || '{}'); } catch (e) {} return actaReservada_(r.tipo, res); }
+function deConvivencia_() { const c = String((CTX_.u && CTX_.u.comites) || '').trim(); return !!c && c.split(',').map(function (x) { return x.trim();
+    }).indexOf('convivencia') !== -1; }   // v190: sin comités marcados NO entra (antes sí)
 function soloAdmin_() {
   if (!CTX_.modo) return errPermiso_('Primero crea el administrador (▶ codigoAdministrador en Apps Script).');
   if (!CTX_.u) return errSesion_();
@@ -6414,16 +6535,19 @@ function entrar_(body) {
   const fallosDisp = kDisp ? Number(cache.get(kDisp)) || 0 : 0;
   if (kDisp && fallosDisp >= 5) { registrarEvento_('', 'ENTRAR', 'RECHAZADO', 'Equipo bloqueado por intentos fallidos: ' + u.usuario, body.opId, '', 'usuario'); return malo; }
   if (ms_(u.bloqueadoHasta) > ahora) { registrarEvento_('', 'ENTRAR', 'RECHAZADO', 'Bloqueado por intentos fallidos: ' + u.usuario, body.opId, '', 'usuario'); return malo; }
-  if (!body.prueba || hashPrueba_(body.prueba) !== String(u.hash)) {
+  if (!claveCoincide_(body.prueba, u.hash)) {
     if (kDisp) cache.put(kDisp, String(fallosDisp + 1), 15 * 60);
     u.intentos = (Number(u.intentos) || 0) + 1;
-    if (u.intentos >= (disp ? 20 : 5)) { u.intentos = 0; u.bloqueadoHasta = ahora + 15 * 60000; alarma_('bloqueo:' + u.usuario, 'Usuario bloqueado por claves incorrectas', 'Alguien escribió 5 veces una clave incorrecta para el usuario «' + u.usuario + '» (' + texto_(u.nombre) + '). Quedó bloqueado 15 minutos. Si no fue esa persona, cámbiale la clave en Usuarios.', 60); }
+    if (u.intentos >= (disp ? 10 : 5)) { u.intentos = 0; u.bloqueadoHasta = ahora + 15 * 60000; alarma_('bloqueo:' + u.usuario, 'Usuario bloqueado por claves incorrectas',
+        'Alguien escribió 5 veces una clave incorrecta para el usuario «' + u.usuario + '» (' + texto_(u.nombre)
+        + '). Quedó bloqueado 15 minutos. Si no fue esa persona, cámbiale la clave en Usuarios.', 60); }
     escribirUsuario_(u);
     registrarEvento_('', 'ENTRAR', 'RECHAZADO', 'Clave incorrecta: ' + u.usuario, body.opId, '', 'usuario');
     fallosEntrada_();
     return malo;
   }
   u.intentos = 0; u.bloqueadoHasta = ''; u.ultimoIngreso = new Date();
+  if (String(u.hash).indexOf('p1:') !== 0) u.hash = hashClaveUsuario_(body.prueba);   // v190: pasa a la huella con pimienta
   if (kDisp) cache.remove(kDisp);
   escribirUsuario_(u);
   CTX_.u = u;
@@ -6441,7 +6565,7 @@ function validarClaveNueva_(body) {
 function cambiarMiClave_(body) {
   const u = CTX_.u; if (!u) return errSesion_();
   if (ms_(u.bloqueadoHasta) > Date.now()) return { ok: false, error: 'Demasiados intentos fallidos: espera 15 minutos.' };
-  if (!body.prueba || hashPrueba_(body.prueba) !== String(u.hash)) {
+  if (!claveCoincide_(body.prueba, u.hash)) {
     u.intentos = (Number(u.intentos) || 0) + 1;
     if (u.intentos >= 5) { u.intentos = 0; u.bloqueadoHasta = Date.now() + 15 * 60000; }
     escribirUsuario_(u);
@@ -6449,8 +6573,8 @@ function cambiarMiClave_(body) {
     return { ok: false, error: 'La clave actual no es correcta.' };
   }
   const e = validarClaveNueva_(body); if (e) return { ok: false, error: e };
-  if (hashPrueba_(body.pruebaNueva) === String(u.hash)) return { ok: false, error: 'La clave nueva debe ser distinta de la actual.' };
-  u.salt = body.salt; u.iter = Number(body.iter) || ITER_USUARIO; u.hash = hashPrueba_(body.pruebaNueva);
+  if (claveCoincide_(body.pruebaNueva, u.hash)) return { ok: false, error: 'La clave nueva debe ser distinta de la actual.' };
+  u.salt = body.salt; u.iter = Number(body.iter) || ITER_USUARIO; u.hash = hashClaveUsuario_(body.pruebaNueva);
   u.debeCambiar = 'No'; u.sesionDesde = Date.now(); u.actualizado = new Date();
   escribirUsuario_(u);
   registrarEvento_('', 'CLAVE', 'APLICADO', 'Cambió su clave (se cerraron sus otras sesiones)', body.opId, '', 'usuario');
@@ -6464,6 +6588,7 @@ function datosUsuario_(o, body) {
   if (body.rol && !ROLES[body.rol]) return 'Rol desconocido.';
   o.nombre = nombre; o.cedula = corto_(body.cedula, 20); o.cargo = corto_(body.cargo, 60); o.correo = corto_(body.correo, 80);
   if (body.rol) o.rol = body.rol;
+  if (body.sedes !== undefined) o.sedes = String(body.sedes || '').split(',').map(function (x) { return corto_(x, 60).trim(); }).filter(String).slice(0, 20).join(',');   // v191
   if (body.comites !== undefined) o.comites = String(body.comites || '').split(',').map(function (x) { return x.trim(); }).filter(function (x) { return ['copasst', 'convivencia', 'emergencias'].indexOf(x) !== -1; }).join(',');
   return '';
 }
@@ -6482,7 +6607,7 @@ function guardarUsuario_(body) {
   let detalle = nuevo ? 'Creó el usuario (' + (ROLES[o.rol] || o.rol) + ')' : 'Cambió los datos (' + (ROLES[o.rol] || o.rol) + (o.activo === 'Sí' ? '' : ', INACTIVO') + ')';
   if (body.pruebaNueva) {
     const e2 = validarClaveNueva_(body); if (e2) return { ok: false, error: e2 };
-    o.salt = body.salt; o.iter = Number(body.iter) || ITER_USUARIO; o.hash = hashPrueba_(body.pruebaNueva);
+    o.salt = body.salt; o.iter = Number(body.iter) || ITER_USUARIO; o.hash = hashClaveUsuario_(body.pruebaNueva);
     o.debeCambiar = 'Sí'; o.intentos = 0; o.bloqueadoHasta = ''; o.sesionDesde = Date.now();
     detalle += nuevo ? ' con clave temporal' : ' · clave temporal nueva (se cerraron sus sesiones)';
   } else if (nuevo) return { ok: false, error: 'Falta la clave temporal.' };
@@ -6496,7 +6621,7 @@ function guardarUsuario_(body) {
 }
 function publicoUsuario_(o) {
   return { usuario: o.usuario, nombre: texto_(o.nombre), cedula: texto_(o.cedula), cargo: texto_(o.cargo), rol: texto_(o.rol), correo: texto_(o.correo),
-           comites: texto_(o.comites), activo: o.activo === 'Sí', debeCambiar: o.debeCambiar === 'Sí', bloqueado: ms_(o.bloqueadoHasta) > Date.now(),
+           comites: texto_(o.comites), sedes: texto_(o.sedes), activo: o.activo === 'Sí', debeCambiar: o.debeCambiar === 'Sí', bloqueado: ms_(o.bloqueadoHasta) > Date.now(),
            ultimoIngreso: o.ultimoIngreso instanceof Date ? o.ultimoIngreso.toISOString() : texto_(o.ultimoIngreso) };
 }
 /** ▶ Ejecutar a mano: da un código (vale 2 horas, un solo uso) para crear el
@@ -6504,7 +6629,8 @@ function publicoUsuario_(o) {
  *  recuerda la clave de administrador. Solo lo ve quien abre este proyecto. */
 function codigoAdministrador() {
   const a = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; let c = '';
-  for (let i = 0; i < 10; i++) c += a.charAt(Math.floor(Math.random() * a.length));
+  const rnd = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Utilities.getUuid() + Date.now());   // v190: aleatorio criptográfico
+  for (let i = 0; i < 10; i++) c += a.charAt(((rnd[i] + 256) % 256) % a.length);
   c = c.slice(0, 5) + '-' + c.slice(5);
   PropertiesService.getScriptProperties().setProperty('CODIGO_ADMIN', JSON.stringify({ codigo: c, exp: Date.now() + 2 * 3600000 }));
   console.log('Código de administrador (vale 2 horas, un solo uso): ' + c + '\nEn el portal: Inicio → Usuarios → "Crear o recuperar el administrador".');
@@ -6513,7 +6639,11 @@ function codigoAdministrador() {
 function primerAdmin_(body) {
   const p = PropertiesService.getScriptProperties();
   let c = null; try { c = JSON.parse(p.getProperty('CODIGO_ADMIN') || 'null'); } catch (e) {}
-  if (!c || !c.codigo || c.exp < Date.now() || String(body.codigo || '').trim().toUpperCase() !== c.codigo) {
+  // v190: máximo 5 intentos por hora con el código de administrador
+  const cA = cacheScript_(), kA = 'primerAdmin:' + Math.floor(Date.now() / 3600000), nA = cA ? Number(cA.get(kA) || 0) : 0;
+  if (nA >= 5) return { ok: false, error: 'Demasiados intentos con el código. Espera una hora o genera otro código.' };
+  if (cA) cA.put(kA, String(nA + 1), 3700);
+  if (!c || !c.codigo || c.exp < Date.now() || !igualSeguro_(String(body.codigo || '').trim().toUpperCase(), c.codigo)) {
     registrarEvento_('', 'USUARIO', 'RECHAZADO', 'Código de administrador inválido o vencido', body.opId, '', 'usuario');
     return { ok: false, error: 'Código inválido o vencido. Genera otro con ▶ codigoAdministrador en Apps Script.' };
   }
@@ -6523,7 +6653,7 @@ function primerAdmin_(body) {
   let o = buscarUsuario_(usuario); const nuevo = !o;
   if (nuevo) o = { usuario: usuario, creado: new Date() };
   const e = datosUsuario_(o, Object.assign({}, body, { rol: 'admin' })); if (e) return { ok: false, error: e };
-  o.activo = 'Sí'; o.salt = body.salt; o.iter = Number(body.iter) || ITER_USUARIO; o.hash = hashPrueba_(body.pruebaNueva);
+  o.activo = 'Sí'; o.salt = body.salt; o.iter = Number(body.iter) || ITER_USUARIO; o.hash = hashClaveUsuario_(body.pruebaNueva);
   o.debeCambiar = 'No'; o.intentos = 0; o.bloqueadoHasta = ''; o.sesionDesde = Date.now(); o.actualizado = new Date();
   escribirUsuario_(o);
   p.deleteProperty('CODIGO_ADMIN');
@@ -6576,7 +6706,7 @@ function leerTrozos_(sheet, id) {
   return rows.map(function (r) { return { key: vals[r - minR][0], texto: vals[r - minR][1] }; });
 }
 function claveImg_(dataUrl) {
-  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, dataUrl);
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, dataUrl);   // v191: SHA-256 como el resto (antes MD5); las referencias viejas siguen sirviendo
   return digest.map(function (b) { return ((b < 0 ? b + 256 : b).toString(16)).padStart(2, '0'); }).join('').substring(0, 14);
 }
 /** Cambia cada imagen (data:image…) por "IMGREF:xxxx" y la anota aparte. */
@@ -6616,9 +6746,75 @@ function guardarImagenes_(id, mapa) {
   mapa.forEach(function (f) {
     if (existentes[f.key] || vistas[f.key]) return;
     vistas[f.key] = true;
+    // v191: la foto o la firma va como archivo en Drive y en la hoja solo queda «DRIVE:<id>:<sha-256>» (el libro deja de
+    // crecer con imágenes en base64). Si Drive falla, se guarda como antes, troceada en la hoja: nunca se pierde.
+    const enDrive = imagenEnDrive_(id, f.key, f.dataUrl);
+    if (enDrive) { filas.push([id, f.key, enDrive, ahora]); return; }
     trocear_(f.key, f.dataUrl).forEach(function (t) { filas.push([id, t.key, "'" + t.texto, ahora]); });
   });
   if (filas.length) sheet.getRange(sheet.getLastRow() + 1, 1, filas.length, 4).setValues(filas);
+}
+/* ── v191 · Fotos y firmas en Drive ─────────────────────────────────────────────────────────────
+   Propiedad IMAGENES_EN_DRIVE = '0' lo apaga (queda como antes). La huella SHA-256 se comprueba al leer:
+   si alguien cambia el archivo en Drive, la imagen no se entrega (se ve vacía) y queda en la bitácora. */
+function imagenesEnDrive_() { return PropertiesService.getScriptProperties().getProperty('IMAGENES_EN_DRIVE') !== '0'; }
+function shaHex_(texto) { return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(texto)).map(function (b) { return ((b < 0 ? b
+    + 256 : b).toString(16)).padStart(2, '0'); }).join(''); }
+function imagenEnDrive_(id, key, dataUrl) {
+  if (!imagenesEnDrive_()) return '';
+  try {
+    const m = /^data:([\w\/+.-]+);base64,(.*)$/.exec(String(dataUrl)); if (!m) return '';
+    const bytes = Utilities.base64Decode(m[2]); if (Utilities.base64Encode(bytes) !== m[2]) return '';   // si no vuelve idéntica, se queda en la hoja
+    const ext = /png/.test(m[1]) ? 'png' : /jpe?g/.test(m[1]) ? 'jpg' : 'img';
+    const f = carpetaRaiz_('CARPETA_IMAGENES', 'Fotos y firmas SG-SST').createFile(Utilities.newBlob(bytes, m[1], texto_(id) + '_' + key + '.' + ext));
+    return 'DRIVE:' + f.getId() + ':' + shaHex_(dataUrl);
+  } catch (e) { return ''; }
+}
+/** Cambia en el mapa de imágenes cada «DRIVE:<id>:<sha>» por la imagen (data URL), comprobando su huella. */
+function resolverDrive_(mapa, id) {
+  Object.keys(mapa).forEach(function (k) {
+    const v = String(mapa[k] || ''); if (v.indexOf('DRIVE:') !== 0) return;
+    const p = v.split(':');
+    try {
+      const b = DriveApp.getFileById(p[1]).getBlob(), d = 'data:' + b.getContentType() + ';base64,' + Utilities.base64Encode(b.getBytes());
+      if (p[2] && shaHex_(d) !== p[2]) { mapa[k] = 'IMGREF:' + k; registrarEvento_(texto_(id), 'IMAGEN', 'RECHAZADO', 'La imagen ' + k + ' cambió en Drive (huella distinta): no se entrega',
+          '', '', ''); return; }
+      mapa[k] = d;
+    } catch (e) { mapa[k] = 'IMGREF:' + k; }   // v192: si Drive falla, se deja la referencia (al volver a guardar no se borra la imagen)
+  });
+  return mapa;
+}
+/** ▶ Ejecutar a mano (o con activador cada hora hasta que diga «listo»): pasa a Drive las fotos y firmas que ya
+ *  estaban troceadas en la hoja Imagenes. Por tandas de 4 minutos; sigue donde quedó. Escribe primero y borra después. */
+function migrarImagenesADrive() {
+  const inicio = Date.now(), pr = PropertiesService.getScriptProperties(), sh = imgSheet_(), n = sh.getLastRow() - 1;
+  if (n < 1) return 'listo: no hay imágenes en la hoja';
+  if (!imagenesEnDrive_()) return 'listo: las imágenes en Drive están apagadas (IMAGENES_EN_DRIVE=0); se quedan en la hoja';   // v192
+  const ids = [], vistos = {};
+  sh.getRange(2, 1, n, 3).getValues().forEach(function (r) { const t = String(r[2] || ''); if (r[0] && !vistos[r[0]] && t.indexOf('DRIVE:') !== 0) { vistos[r[0]] = true; ids.push(String(r[0])); } });
+  let hechos = 0, imgs = 0, fallidos = 0;   // v192: los que no pasan se quedan en la hoja (siguen sirviendo) y no frenan el «listo»
+  for (let i = 0; i < ids.length && Date.now() - inicio < 240000; i++) {
+    conCandado_(function () {
+      const filas = filasPorValor_(sh, 1, ids[i]); if (!filas.length) return;
+      const mapa = reensamblar_(leerTrozos_(sh, ids[i])), nuevas = [], ahora = new Date();
+      let ok = true;
+      Object.keys(mapa).forEach(function (k) {
+        const v = String(mapa[k] || ''); if (!ok) return;
+        if (v.indexOf('DRIVE:') === 0) { nuevas.push([ids[i], k, v, ahora]); return; }
+        if (v.indexOf('data:') !== 0) return;
+        const d = imagenEnDrive_(ids[i], k, v); if (!d) { ok = false; return; }
+        nuevas.push([ids[i], k, d, ahora]); imgs++;
+      });
+      if (!ok) { fallidos++; return; }
+      if (!nuevas.length) return;
+      sh.getRange(sh.getLastRow() + 1, 1, nuevas.length, 4).setValues(nuevas); SpreadsheetApp.flush();
+      borrarFilas_(sh, filas); hechos++;
+    });
+  }
+  const quedan = Math.max(0, ids.length - hechos - fallidos);
+  registrarEvento_('IMAGENES', 'MIGRAR_DRIVE', 'APLICADO', imgs + ' imagen(es) de ' + hechos + ' registro(s) pasaron a Drive; quedan ' + quedan, '', '', '');
+  return quedan > 0 ? 'sigue: quedan ' + quedan + ' registro(s); vuelve a ejecutarla' : 'listo: ' + imgs + ' imagen(es) en Drive' + (fallidos ? '; ' + fallidos
+      + ' registro(s) se quedan en la hoja' : '');
 }
 
 /* ================= DOCUMENTOS ================= */
@@ -6650,7 +6846,7 @@ function filaDe_(id) { const r = filasPorValor_(regSheet_(), 1, id); return r.le
    lo apruebe. No ve nada más de la empresa. Si SST cambia la clave (nuevo enlace), el anterior deja de servir. */
 function claveContratista_(id) {
   const pr = PropertiesService.getScriptProperties();
-  let sec = pr.getProperty('ENLACES_CONTRATISTAS'); if (!sec) { sec = Utilities.getUuid() + Utilities.getUuid(); pr.setProperty('ENLACES_CONTRATISTAS', sec); }
+  let sec = secretoUnico_('ENLACES_CONTRATISTAS');
   const v = pr.getProperty('CTR_VER_' + id) || '1';
   return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature('ctr:' + String(id || '') + ':' + v, sec)).slice(0, 24);
 }
@@ -6659,7 +6855,7 @@ function claveContratista_(id) {
    dejar sin servicio el anterior. Solo entrega CIFRAS: ningún nombre, cédula ni descripción. */
 function clavePantalla_() {
   const pr = PropertiesService.getScriptProperties();
-  let sec = pr.getProperty('ENLACE_PANTALLA'); if (!sec) { sec = Utilities.getUuid() + Utilities.getUuid(); pr.setProperty('ENLACE_PANTALLA', sec); }
+  let sec = secretoUnico_('ENLACE_PANTALLA');
   const v = pr.getProperty('PANTALLA_VER') || '1';
   return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature('pantalla:' + v, sec)).slice(0, 24);
 }
@@ -6703,7 +6899,7 @@ function pantallaPlanta_(p) {
     reportesMes: rep, accionesAbiertas: abiertas, accionesVencidas: vencidas, inspeccionesMes: inspMes, generado: new Date().toISOString() };
 }
 function contratistaDeEnlace_(id, k) {
-  id = texto_(id); if (!/^CTR-|^CON-|^[A-Z]{2,5}-/.test(id) || !k || texto_(k) !== claveContratista_(id)) return null;
+  id = texto_(id); if (!/^CTR-|^CON-|^[A-Z]{2,5}-/.test(id) || !k || !igualSeguro_(texto_(k), claveContratista_(id))) return null;
   const f = filaDe_(id); if (f === -1) return null; const r = leerFila_(f); if (r.borrado || r.tipo !== 'contratista') return null;
   return { id: id, doc: leerDoc_(id, false) || {}, fila: r };
 }
@@ -6754,7 +6950,7 @@ function enlaceContratista_(p) { if (CTX_.modo && !sstConSesion_()) return CTX_.
    nombre y la cédula a medias. Si alguien cambia el PDF, el QR sigue mostrando lo verdadero. */
 function claveCert_(id) {
   const pr = PropertiesService.getScriptProperties();
-  let sec = pr.getProperty('CERTIFICADOS'); if (!sec) { sec = Utilities.getUuid() + Utilities.getUuid(); pr.setProperty('CERTIFICADOS', sec); }
+  let sec = secretoUnico_('CERTIFICADOS');
   return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature('cert:' + String(id || ''), sec)).slice(0, 22);
 }
 function verificarCertificado_(p) {
@@ -6769,11 +6965,12 @@ function verificarCertificado_(p) {
 }
 function claveActa_(id) {
   const pr = PropertiesService.getScriptProperties();
-  let sec = pr.getProperty('FIRMA_ACTAS'); if (!sec) { sec = Utilities.getUuid() + Utilities.getUuid(); pr.setProperty('FIRMA_ACTAS', sec); }
+  let sec = secretoUnico_('FIRMA_ACTAS');
   return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature('acta:' + String(id || ''), sec)).slice(0, 22);
 }
 function actaDeEnlace_(id, k) {
-  id = texto_(id); if (!id || !k || String(k) !== claveActa_(id)) return { error: { ok: false, codigoError: 'PERMISO', error: 'El enlace no es válido o ya no sirve. Pídele uno nuevo al secretario del comité.' } };
+  id = texto_(id); if (!id || !k || !igualSeguro_(String(k), claveActa_(id))) return { error: { ok: false, codigoError: 'PERMISO',
+      error: 'El enlace no es válido o ya no sirve. Pídele uno nuevo al secretario del comité.' } };
   const f = filaDe_(id); if (f === -1) return { error: { ok: false, error: 'No se encontró el acta.' } };
   const r = leerFila_(f); if (r.tipo !== 'reunion' || r.borrado) return { error: { ok: false, error: 'No se encontró el acta.' } };
   const d = leerDoc_(id, false); if (!d) return { error: { ok: false, error: 'No se pudo leer el acta.' } };
@@ -6791,6 +6988,14 @@ function actaPublica_(p) {
 function contactoEmergencia_(p) {
   const ced = texto_(p.cedula).replace(/\D/g, '');
   if (ced.length < 5) return { ok: false, error: 'Escribe la cédula completa.' };
+  // v190: sin usuario se puede consultar (la ambulancia, el hospital), pero no barrer cédulas: máximo 15 consultas y 6 cédulas
+  // que no existen cada 10 minutos para toda la empresa. Con usuario de la empresa no hay tope.
+  const cc = CTX_.u ? null : cacheScript_(), vent = Math.floor(Date.now() / 600000);
+  if (cc) {
+    const nTot = Number(cc.get('emer:t:' + vent) || 0), nMal = Number(cc.get('emer:m:' + vent) || 0);
+    if (nTot >= 15 || nMal >= 6) return { ok: false, codigoError: 'SPAM', error: 'Demasiadas consultas seguidas. Llama al 123 y espera unos minutos, o entra con tu usuario.' };
+    cc.put('emer:t:' + vent, String(nTot + 1), 900);
+  }
   const sh = regSheet_(), n = sh.getLastRow() - 1;
   if (n < 1) return { ok: false, error: 'No hay personal registrado.' };
   const v = sh.getRange(2, 1, n, COLS_REG.length).getValues(), iT = COLS_REG.indexOf('tipo'), iR = COLS_REG.indexOf('resumen'), iB = COLS_REG.indexOf('borrado');
@@ -6803,17 +7008,52 @@ function contactoEmergencia_(p) {
     return { ok: true, nombre: texto_(r.nombre), cargo: texto_(r.cargo), empresa: texto_(r.empresa),
              emergencia: { nombre: texto_(em.nombre), parentesco: texto_(em.parentesco), telefono: texto_(em.telefono), telefono2: texto_(em.telefono2), rh: texto_(em.rh), eps: texto_(em.eps), arl: texto_(em.arl) } };
   }
+  if (cc) cc.put('emer:m:' + vent, String(Number(cc.get('emer:m:' + vent) || 0) + 1), 900);
+  registrarEvento_('', 'CONTACTO_EMERGENCIA', 'NO_ENCONTRADO', 'Consulta sin resultado (C.C. …' + ced.slice(-4) + ')', '', '', 'trabajador');
   return { ok: false, error: 'No encontramos esa cédula en el personal.' };
+}
+/** v180: documentos que todo trabajador debe poder ver con la clave del portal, sin usuario (evidencia ante auditorías):
+ *  la política de SST vigente con sus objetivos, las demás políticas vigentes y lo que decidió la última revisión por la dirección.
+ *  Solo texto público: sin firmas, sin datos personales. */
+function documentosTrabajadores_() {
+  const sh = regSheet_(), n = sh.getLastRow() - 1;
+  const out = { ok: true, politica: null, otras: [], revision: null };
+  if (n < 1) return out;
+  const v = sh.getRange(2, 1, n, COLS_REG.length).getValues(), iT = COLS_REG.indexOf('tipo'), iR = COLS_REG.indexOf('resumen'), iB = COLS_REG.indexOf('borrado'), iE = COLS_REG.indexOf('estado');
+  let pol = null, rev = null;
+  const otras = [];
+  for (let i = 0; i < v.length; i++) {
+    if (v[i][iB]) continue;
+    const t = v[i][iT];
+    if (t !== 'politica' && t !== 'documento' && t !== 'revision') continue;
+    let r = {}; try { r = JSON.parse(v[i][iR] || '{}'); } catch (e) {}
+    if (t === 'politica' && !/OBSOLET/i.test(texto_(v[i][iE])) && (!pol || texto_(r.fechaFirma) > texto_(pol.r.fechaFirma))) pol = { id: v[i][0], r: r };
+    else if (t === 'documento' && /^DOC-POL-/.test(texto_(v[i][0])) && texto_(r.estado) !== 'Obsoleto') otras.push(v[i][0]);
+    else if (t === 'revision' && /CERRADA/i.test(texto_(v[i][iE])) && (!rev || texto_(r.fecha) > texto_(rev.r.fecha))) rev = { id: v[i][0], r: r };
+  }
+  if (pol) { const d = leerDoc_(pol.id) || {};
+    out.politica = { texto: texto_(d.texto), version: texto_(d.versionDoc), fecha: texto_(d.fechaFirma), firmante: texto_(d.firmante), revision: texto_(d.proximaRevision),
+      objetivos: (d.objetivosLista || []).map(function (o) { return { objetivo: texto_(o.objetivo), indicador: texto_(o.indicador), meta: texto_(o.meta) }; }) }; }
+  otras.slice(0, 20).forEach(function (id) { const d = leerDoc_(id) || {};
+    out.otras.push({ nombre: texto_(d.nombre), texto: texto_(d.texto), version: texto_(d.versionDoc), fecha: texto_(d.fechaAprobacion), firmante: texto_(d.aprobo) }); });
+  if (rev) { const d = leerDoc_(rev.id) || {};
+    out.revision = { periodo: texto_(d.periodo), fecha: texto_(d.fecha), conclusion: texto_(d.conclusion), decisiones: texto_(d.decisiones), gerente: texto_(d.gerente) }; }
+  return out;
 }
 function firmarActa_(body) {
   const a = actaDeEnlace_(body.id, body.clave); if (a.error) return a.error;
   const d = a.doc, firma = texto_(body.firma), ced = texto_(body.cedula).replace(/\D/g, '').slice(0, 15), nombre = corto_(body.nombre, 90);
   if (firma.indexOf('data:image') !== 0) return { ok: false, error: 'Falta tu firma.' };
   if (!nombre || ced.length < 5) return { ok: false, error: 'Escribe tu nombre y tu cédula.' };
+  if (/FIRMAD|CERRAD/i.test(texto_(a.reg.estado))) return { ok: false, error: 'El acta ya está cerrada: no se pueden agregar firmas.' };
   d.asistentes = d.asistentes || [];
   let i = Number(body.i);
+  // v190: por el número de la lista solo si esa persona tiene cédula (se compara abajo) o el nombre coincide
+  const nz = function (t) { return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim(); };
+  if (i >= 0 && i < d.asistentes.length && !d.asistentes[i].cedula && nz(d.asistentes[i].nombre) !== nz(nombre)) return { ok: false, error: 'Escribe tu nombre igual que en la lista de asistentes.' };
   if (!(i >= 0 && i < d.asistentes.length)) {
     i = d.asistentes.findIndex(function (x) { return String(x.cedula || '').replace(/\D/g, '') === ced; });
+    if (i === -1 && d.asistentes.length >= 60) return { ok: false, error: 'El acta ya tiene el máximo de asistentes.' };
     if (i === -1) { d.asistentes.push({ nombre: nombre, cedula: ced, cargo: corto_(body.cargo, 60), representa: 'Invitado', calidad: 'Invitado', rol: 'Invitado', asistio: 'Sí', firma: '' }); i = d.asistentes.length - 1; }
   }
   const x = d.asistentes[i];
@@ -6834,7 +7074,7 @@ function leerDoc_(id, conImagenes) {
   if (!mapa.doc) return null;
   let doc;
   try { doc = JSON.parse(mapa.doc); } catch (e) { return null; }
-  return conImagenes ? rehidratar_(doc, reensamblar_(leerTrozos_(imgSheet_(), id))) : doc;
+  return conImagenes ? rehidratar_(doc, resolverDrive_(reensamblar_(leerTrozos_(imgSheet_(), id)), id)) : doc;
 }
 // v142: primero se escribe lo nuevo y solo después se borra lo viejo. Antes se borraba primero:
 // si la escritura fallaba (libro lleno, error de Google, corte de 6 min) el registro se perdía.
@@ -6864,9 +7104,14 @@ function limpiarImagenes_(id, doc) {
     const usadas = {}, txt = JSON.stringify(doc), re = /IMGREF:([0-9a-f]{6,20})/g; let m;
     while ((m = re.exec(txt))) usadas[m[1]] = true;
     const sh = imgSheet_(), filas = filasPorValor_(sh, 1, id); if (!filas.length) return 0;
-    const minR = Math.min.apply(null, filas), maxR = Math.max.apply(null, filas), vals = sh.getRange(minR, 2, maxR - minR + 1, 1).getValues();
+    const minR = Math.min.apply(null, filas), maxR = Math.max.apply(null, filas), vals = sh.getRange(minR, 2, maxR - minR + 1, 2).getValues();
     const sobran = filas.filter(function (r) { const k = String(vals[r - minR][0]); return !usadas[k.indexOf('~') === -1 ? k : k.substring(0, k.indexOf('~'))]; });
-    borrarFilas_(sh, sobran); return sobran.length;
+    // v192: el archivo en Drive de una imagen que ya no se usa va a la papelera (si ninguna otra fila lo usa)
+    const quedan = {}; filas.forEach(function (r) { if (sobran.indexOf(r) === -1) { const t = String(vals[r - minR][1] || ''); if (t.indexOf('DRIVE:') === 0) quedan[t.split(':')[1]] = true; } });
+    const papelera = {}; sobran.forEach(function (r) { const t = String(vals[r - minR][1] || ''); if (t.indexOf('DRIVE:') === 0 && !quedan[t.split(':')[1]]) papelera[t.split(':')[1]] = true; });
+    borrarFilas_(sh, sobran);
+    Object.keys(papelera).forEach(function (f) { try { DriveApp.getFileById(f).setTrashed(true); } catch (e) {} });
+    return sobran.length;
   } catch (e) { return 0; }
 }
 /** Mezcla profunda: los objetos se mezclan campo a campo; listas y valores se reemplazan. */
@@ -6893,7 +7138,7 @@ function resumen_(tipo, d) {
       req[k] = { fecha: texto_(r.fecha), vence: texto_(r.vence), apto: texto_(r.apto), restricciones: corto_(r.restricciones, 120), soporte: !!r.soporte };
     });
     const aut = d.autorizacionDatos || null;
-    return { nombre: corto_(d.nombre, 90), cedula: texto_(d.cedula), personaId: texto_(d.personaId), cedulasAnteriores: (Array.isArray(d.cedulasAnteriores) ? d.cedulasAnteriores : []).map(texto_).slice(0, 20), fusionadoCon: texto_(d.fusionadoCon), cargo: corto_(d.cargo, 60), area: corto_(d.area, 60), fechaIngreso: texto_(d.fechaIngreso), celular: texto_(d.celular).replace(/\D/g, '').slice(0, 15), empresa: corto_(d.empresa, 60), activo: d.activo !== false, porRevisar: d.porRevisar ? true : undefined, pensionEspecial: d.pensionEspecial === 'Sí' ? 'Sí' : '', req: req, emer: !!(d.emergencia && d.emergencia.telefono), restr: d.restriccionMed && (d.restriccionMed.para || []).length ? { para: d.restriccionMed.para.slice(0, 10), hasta: texto_(d.restriccionMed.hasta), fecha: texto_(d.restriccionMed.fecha) } : null,   // v140: el contacto viaja solo en el registro (pide usuario)
+    return { nombre: corto_(d.nombre, 90), cedula: texto_(d.cedula), personaId: texto_(d.personaId), cedulasAnteriores: (Array.isArray(d.cedulasAnteriores) ? d.cedulasAnteriores : []).map(texto_).slice(0, 20), fusionadoCon: texto_(d.fusionadoCon), cargo: corto_(d.cargo, 60), area: corto_(d.area, 60), fechaIngreso: texto_(d.fechaIngreso), celular: texto_(d.celular).replace(/\D/g, '').slice(0, 15), empresa: corto_(d.empresa, 60), activo: d.activo !== false, porRevisar: d.porRevisar ? true : undefined, origen: d.porRevisar ? corto_(d.origen, 60) : undefined, descartado: d.descartado ? true : undefined, tipoDoc: /^(TI|CE|PPT|PEP|PA)$/.test(texto_(d.tipoDoc)) ? texto_(d.tipoDoc) : undefined, pensionEspecial: d.pensionEspecial === 'Sí' ? 'Sí' : '', req: req, emer: !!(d.emergencia && d.emergencia.telefono), restr: d.restriccionMed && (d.restriccionMed.para || []).length ? { para: d.restriccionMed.para.slice(0, 10), hasta: texto_(d.restriccionMed.hasta), fecha: texto_(d.restriccionMed.fecha) } : null,   // v140: el contacto viaja solo en el registro (pide usuario)
              autorizacion: aut ? { general: aut.general === true, sensibles: aut.sensibles === true, fecha: texto_(aut.fecha) } : null };
   }
   if (tipo === 'reporte') {
@@ -6959,7 +7204,8 @@ function resumen_(tipo, d) {
   if (tipo === 'queja') {
     return { codigo: texto_(d.codigo), fechaRecepcion: texto_(d.fechaRecepcion), etapa: texto_(d.etapa), estado: texto_(d.estado || 'ABIERTA'),
              fechaCierre: texto_(d.fechaCierre), inicioEtapa: texto_(d.inicioEtapa), venceEtapa: texto_(d.venceEtapa), venceTotal: texto_(d.venceTotal),
-             kid: texto_(d.cifrado && d.cifrado.kid) };
+             kid: texto_(d.cifrado && d.cifrado.kid),
+             medSolicitud: iso10_(d.medSolicitud), medAdopcion: iso10_(d.medAdopcion), medSexual: d.medSexual === 'si' || d.medSexual === true, protegeHasta: iso10_(d.protegeHasta) };
   }
   if (tipo === 'auditoria') {
     const h = { ncMayor: 0, ncMenor: 0, obs: 0, om: 0 };
@@ -7123,13 +7369,26 @@ function selloSecreto_() {
 }
 function selloHex_(b) { return b.map(function (x) { return ((x < 0 ? x + 256 : x).toString(16)).padStart(2, '0'); }).join(''); }
 function selloCodigo_(s) { return selloHex_(Utilities.computeHmacSha256Signature([s.huella, s.fecha, s.usuario, s.equipo, s.gps, s.ref].concat(s.alterna ? [s.alterna] : []).join('|'), selloSecreto_())); }
-function selloValido_(s, huella, ref) { return !!(s && typeof s === 'object' && s.huella === huella && s.codigo === selloCodigo_(s) && (ref === undefined || s.ref === ref)); }
+function selloValido_(s, huella, ref) { return !!(s && typeof s === 'object' && s.huella === huella && igualSeguro_(s.codigo, selloCodigo_(s)) && (ref === undefined || !s.ref
+    || s.ref === ref)); }   // v192: sellos viejos sin ref siguen valiendo (como en los demás módulos)
 /** v141: firma sin trazo (nombre y cédula): ¿la cédula es de alguien del personal registrado? */
+/** v191: filas de Personal con esa cédula, buscadas con TextFinder (antes se leía toda la hoja Registros cada vez). */
+function filasTrabajadorPorCedula_(ced) {
+  ced = String(ced || '').replace(/\D/g, ''); if (ced.length < 5) return [];
+  const sh = regSheet_(), m = sh.getLastRow(); if (m < 2) return [];
+  const iR = COLS_REG.indexOf('resumen') + 1, re = '"cedula":"' + ced.split('').join('[.\\s]?') + '"';
+  let filas = [];
+  try { filas = sh.getRange(2, iR, m - 1, 1).createTextFinder(re).useRegularExpression(true).findAll().map(function (r) { return r.getRow(); }); } catch (e) { return null; }
+  return filas.map(function (f) { return sh.getRange(f, 1, 1, 12).getValues()[0]; }).filter(function (r) {
+    if (r[1] !== 'trabajador' || r[11]) return false; try { return String(JSON.parse(r[8] || '{}').cedula || '').replace(/\D/g, '') === ced; } catch (e) { return false; } });
+}
 function alternaDe_(ctx, huella) {
   const a = (ctx.alternas || []).filter(function (x) { return x && x.huella === huella; })[0]; if (!a) return null;
   const ced = String(a.cedula || '').replace(/\D/g, '').slice(0, 12), nombre = String(a.nombre || '').slice(0, 100);
   let registrado = false;
-  try { const sh = regSheet_(), m = sh.getLastRow(); if (m > 1 && ced) registrado = sh.getRange(2, 1, m - 1, 12).getValues().some(function (r) { return r[1] === 'trabajador' && !r[11] && String(r[8] || '').indexOf('"cedula":"' + ced + '"') !== -1; }); } catch (e) {}
+  try { const fT = filasTrabajadorPorCedula_(ced); if (fT !== null) registrado = fT.length > 0; else { const sh = regSheet_(), m = sh.getLastRow(); if (m > 1
+      && ced) registrado = sh.getRange(2, 1, m - 1, 12).getValues().some(function (r) { return r[1] === 'trabajador' && !r[11] && String(r[8] || '').indexOf('"cedula":"' + ced
+      + '"') !== -1; }); } } catch (e) {}
   return { nombre: nombre, cedula: ced, registrado: registrado };
 }
 function ctxSello_(body, usuario, ref) {
@@ -7168,14 +7427,31 @@ function doPost(e) {
   try { body = JSON.parse(e.postData.contents); } catch (err) { return jsonOut_({ ok: false, error: 'Los datos llegaron incompletos. Vuelve a enviar el formulario.' }); }
   sinImagenesFalsas_(body);
   // v162: el contratista sube sus documentos y su personal con su propio enlace (sin la clave del portal ni usuario).
-  if (body.action === 'contratistaSubir' || body.action === 'contratistaTrabajador') return jsonOut_(contratistaEscribe_(body));
+  if (body.action === 'contratistaSubir' || body.action === 'contratistaTrabajador') {
+    // v190: escribe en Registros y Datos: con el candado (dos documentos subidos a la vez se pisaban) y sin repetir el mismo envío
+    const lk = LockService.getScriptLock();
+    try { lk.waitLock(20000); } catch (err) { return jsonOut_({ ok: false, codigoError: 'TEMPORAL', error: 'El servidor está ocupado; vuelve a intentar.' }); }
+    LOCK_TOMADO_++;
+    try { if (body.opId && opIdYaAplicado_(body.opId)) return jsonOut_({ ok: true, duplicado: true }); return jsonOut_(contratistaEscribe_(body)); }
+    finally { LOCK_TOMADO_--; lk.releaseLock(); }
+  }
   if (!checkToken_(body.token)) {
     registrarEvento_(body.id, body.action || 'GUARDAR', 'RECHAZADO', 'Token inválido', '', '', body.tipo);
     return jsonOut_({ ok: false, error: 'La clave del portal no es correcta. Pídele la clave vigente al líder SST y vuelve a entrar.', codigoError: 'CLAVE' });
   }
   // El respaldo copia libros enteros (tarda): va sin el candado, para no frenar a los demás.
   if (body.action === 'respaldar') { iniciarContexto_(body.sesion); return jsonOut_(respaldarAhora_()); }
+  // v189: ayuda con IA para redactar (llama a la API: tarda), sin el candado.
+  if (body.action === 'ia') { iniciarContexto_(body.sesion); return jsonOut_(ia_(body)); }
+  if (body.action === 'avisosExternos') { iniciarContexto_(body.sesion); const no = soloAdmin_(); return jsonOut_(no || avisosExternosConfig_(body)); }   // v191
+  if (body.action === 'iaClave') { iniciarContexto_(body.sesion); const no = soloAdmin_(); return jsonOut_(no || iaClave_(body)); }
   // v116: revisar los servidores de los clientes llama a cada uno (tarda): también sin el candado.
+  // v190: las exportaciones solo leen (y tardan decenas de segundos con un .zip grande): sin el candado, para no frenar la obra.
+  if (body.action === 'paqueteCliente' || body.action === 'carpetaAuditoria' || body.action === 'exportarTodo') {
+    iniciarContexto_(body.sesion);
+    try { return jsonOut_(body.action === 'paqueteCliente' ? paqueteCliente_(body) : body.action === 'carpetaAuditoria' ? carpetaAuditoria_(body) : exportarTodo_(body)); }
+    catch (err) { return jsonOut_({ ok: false, error: 'Error en el servidor SG-SST: ' + err.message }); }
+  }
   if (body.action === 'vigilarAhora') { iniciarContexto_(body.sesion); const no = soloAdmin_(); return jsonOut_(no || vigilarClientes_(false)); }
   const lock = LockService.getScriptLock();
   try { lock.waitLock(20000); }
@@ -7196,9 +7472,6 @@ function doPost(e) {
     if (body.action === 'borrar') return jsonOut_(borrar_(body));
     if (body.action === 'restaurar') return jsonOut_(restaurar_(body));
     if (body.action === 'adjuntar') return jsonOut_(adjuntar_(body));
-    if (body.action === 'paqueteCliente') return jsonOut_(paqueteCliente_(body));   // v153: documentación para un cliente, en un .zip
-    if (body.action === 'carpetaAuditoria') return jsonOut_(carpetaAuditoria_(body));
-    if (body.action === 'exportarTodo') return jsonOut_(exportarTodo_(body));
     if (body.action === 'crearEnlaceAuditor') return jsonOut_(crearEnlaceAuditor_(body));
     if (body.action === 'guardarMisAvisos') return jsonOut_(guardarMisAvisos_(body));
     if (body.action === 'avisosPorRol') return jsonOut_(avisosPorRol_(body));
@@ -7263,6 +7536,10 @@ function guardar_(body) {
   if (sinAut) { registrarEvento_(id, 'GUARDAR', 'RECHAZADO', sinAut.error, body.opId, versionActual, tipo); return sinAut; }
   // Lo que pone el servidor (quién y adjuntos) no se acepta del celular.
   let prevRes = {}, prevResFallo = false; try { prevRes = prev ? JSON.parse(prev.resumen || '{}') : {}; } catch (e) { prevResFallo = true; }
+  if (prev && !body._sistema && !body._interno && fueraDeSede_(prevRes)) return errPermiso_('Ese registro es de otra sede: no lo puedes cambiar.');   // v191
+  if (prev && !body._sistema && !body._interno && actaReservada_(tipo, prevRes)) return errPermiso_('Ese registro es reservado (Convivencia): solo lo cambia quien lo puede ver.');   // v192
+  if (!prev && !body._sistema && !body._interno && fueraDeSede_(body.action === 'parche' ? (body.campos || {}) : (body.doc
+      || {}))) return errPermiso_('No puedes crear registros de otra sede.');   // v192
   let prevDocCache;
   const prevDoc = function () { if (prevDocCache === undefined) prevDocCache = prev ? (leerDoc_(id, false) || {}) : {}; return prevDocCache; };
   const PROPIOS = ['registradoPor', 'modificadoPor', 'adjuntos'];
@@ -7290,7 +7567,12 @@ function guardar_(body) {
     body.doc = limpiarEncPeligro_(body.doc || {});
     if (!body.doc.peligros.length) return { ok: false, error: 'Marca por lo menos un peligro.' };
   }
-  if (tipo === 'induccion' && !body._sistema && CTX_.modo && !CTX_.u) {
+  // v190: una solicitud de datos personales no se marca respondida sin la verificación de identidad del titular
+  if (tipo === 'habeas' && body.action === 'parche' && body.campos && /RESPONDIDA/i.test(String(body.campos.estado || '')) && prev) {
+    let dH = {}; try { dH = leerDoc_(texto_(body.id), false) || {}; } catch (e) {}
+    if (!texto_(body.campos.verificacion || dH.verificacion).trim()) return { ok: false, error: 'Primero anota cómo se verificó la identidad del titular.' };
+  }
+  if (tipo === 'induccion' && !body._sistema && CTX_.modo && comoPublico_('induccion')) {
     // v109: la persona responde su inducción desde el inicio, sin usuario (solo se crea, no se edita).
     if (body.action !== 'guardar' || prev) return { ok: false, error: 'La inducción ya registrada solo la modifica el área SST.' };
     body.doc = limpiarInduccionPublica_(body.doc || {});
@@ -7423,6 +7705,8 @@ function guardar_(body) {
   if (tipo === 'examen' && !body._sistema) { try { efectoExamen_(id, limpio); } catch (e) { registrarEvento_(id, 'HABILITACION', 'RECHAZADO', 'No se pasó la restricción a Personal habilitado: ' + e.message, '', '', tipo); } }
   if (tipo === 'induccion' && !body._sistema) { try { efectoInduccion_(limpio); } catch (e) { registrarEvento_(id, 'HABILITACION', 'RECHAZADO', 'No se actualizó Personal habilitado: ' + e.message, '', '', tipo); } }
   if ((tipo === 'reporte' || tipo === 'preop') && !prev && !body._sistema) { try { efectoAccionAuto_(tipo, id, limpio); } catch (e) { registrarEvento_(id, 'ACCION', 'RECHAZADO', 'No se creó la acción automática: ' + e.message, '', '', tipo); } }
+  // v191: aviso inmediato por Telegram de lo crítico (sin nombres ni detalles reservados)
+  if (!prev && !body._sistema) { try { alertaCritica_(tipo, id, limpio); } catch (e) {} }
   if (tipo === 'encresp' && !prev) { try { efectoRespuestaEnc_(id, limpio); } catch (e) { registrarEvento_(id, 'ENCUESTA', 'RECHAZADO', 'No se marcó la encuesta como respondida: ' + e.message, '', '', tipo); } }
   return puedeLeer_(tipo) ? { ok: true, id: id, version: version, resumen: c.resumen, estado: c.estado } : { ok: true, id: id, version: version, estado: c.estado };   // v148: sin resumen si no lo puede leer
 }
@@ -7515,7 +7799,8 @@ function efectoInduccion_(d) {
   // v110: la autorización de datos firmada con la inducción queda en la ficha de la persona (Salud la consulta).
   const aut = d.autorizacionDatos;
   if (aut && typeof aut === 'object') campos.autorizacionDatos = { general: aut.general === true, sensibles: aut.sensibles === true, version: texto_(aut.version), fecha: texto_(d.fecha), fuente: d.id };
-  if (!actual) Object.assign(campos, { nombre: d.nombre, cedula: d.cedula, cargo: d.cargo || '', empresa: d.empresa || '', activo: true });
+  // v174: quien llega por una inducción queda «por revisar»: SST decide si es del personal.
+  if (!actual) Object.assign(campos, { nombre: d.nombre, cedula: d.cedula, cargo: d.cargo || '', empresa: d.empresa || '', activo: true, porRevisar: true, origen: 'Inducción' });
   const r = guardar_({ action: 'parche', tipo: 'trabajador', id: tid, campos: campos, opId: '', _interno: true, _sistema: true });
   if (!r.ok) throw new Error(r.error || 'error');
 }
@@ -7673,6 +7958,19 @@ function efectoRespuestaEnc_(id, d) {
   const r = guardar_({ action: 'parche', tipo: 'encuestacli', id: d.encuestaId, campos: { estado: 'RESPONDIDA', fechaRespuesta: d.fecha, respuestaId: id, promedio: d.promedio, nps: d.nps }, opId: '', _interno: true, _sistema: true });
   if (!r.ok) throw new Error(r.error || 'error');
 }
+/* v190: la huella de la clave de cada usuario lleva «pimienta» (HMAC con un secreto que solo está en las propiedades
+   del script): si alguien se lleva la hoja Usuarios no puede probar claves fuera de línea. Las huellas viejas (SHA-256
+   sin pimienta) siguen sirviendo y se cambian solas la próxima vez que la persona entra. */
+function pimienta_() {
+  const p = PropertiesService.getScriptProperties(); let s = p.getProperty('PIMIENTA_CLAVES');
+  if (!s) { s = Utilities.getUuid() + Utilities.getUuid(); p.setProperty('PIMIENTA_CLAVES', s); }
+  return s;
+}
+function hashClaveUsuario_(prueba) { return 'p1:' + b64url_(Utilities.computeHmacSha256Signature('clave|' + String(prueba), pimienta_())); }
+function claveCoincide_(prueba, guardado) {
+  guardado = String(guardado || ''); if (!prueba || !guardado) return false;
+  return guardado.indexOf('p1:') === 0 ? igualSeguro_(hashClaveUsuario_(prueba), guardado) : igualSeguro_(hashPrueba_(prueba), guardado);
+}
 function hashPrueba_(p) {
   if (!p) return '';
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(p))
@@ -7681,7 +7979,7 @@ function hashPrueba_(p) {
 function cifradoConvivencia_() { const d = leerDoc_('CMT-CONVIVENCIA', false); return (d && d.cifrado) || null; }
 /* Solo quien tiene la clave del comité puede escribir o borrar quejas: el celular
    manda la "prueba" (sale de la clave, pero no sirve para descifrar). */
-function pruebaValida_(body, conf) { return !!(conf && conf.pruebaHash && body.prueba && hashPrueba_(body.prueba) === conf.pruebaHash); }
+function pruebaValida_(body, conf) { return !!(conf && conf.pruebaHash && body.prueba && igualSeguro_(hashPrueba_(body.prueba), conf.pruebaHash)); }
 function validarQueja_(d, body) {
   const permitidos = CAMPOS_QUEJA.concat(['id', 'tipo', 'version', 'creado', 'actualizado']);
   for (const k in d) {
@@ -7951,7 +8249,8 @@ function paqueteCliente_(body) {
   const zip = Utilities.zip(blobs, nombre);
   const archivo = carpetaRaiz_('CARPETA_PAQUETES', 'Paquetes para clientes').createFile(zip);
   let compartido = false;
-  if (body.compartir === true) { try { archivo.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); compartido = true; } catch (e) {} }
+  if (body.compartir === true && !medico) {   // v190: con conceptos médicos el .zip nunca queda con enlace público
+  try { archivo.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); compartido = true; } catch (e) {} }
   const bytes = zip.getBytes();
   registrarEvento_('PAQUETE', 'PAQUETE_CLIENTE', 'CREADO', cliente + ': ' + blobs.length + ' archivo(s), ' + Math.round(bytes.length / 1024) + ' KB' + (medico ? ' · con conceptos médicos' : '') + (compartido ? ' · compartido con enlace' : ''), body.opId || '', '', 'paquete');
   return { ok: true, nombre: nombre, archivos: blobs.length, tamano: bytes.length, omitidos: omitidos, url: archivo.getUrl(), id: archivo.getId(), compartido: compartido,
@@ -7999,7 +8298,9 @@ function exportarTodo_(body) {
   const no = CTX_.modo ? soloAdmin_() : null; if (no) return no;
   const hoy = hoyISO_(), blobs = [], omitidos = []; let total = 0;
   const meter = function (b, r) { const n = b.getBytes().length; if (total + n > MAX_PAQUETE) { omitidos.push(r); return false; } total += n; blobs.push(b.setName(r)); return true; };
-  const csv = function (filas) { return '\ufeff' + filas.map(function (f) { return f.map(function (x) { const t = x instanceof Date ? Utilities.formatDate(x, 'America/Bogota', "yyyy-MM-dd'T'HH:mm:ss") : String(x === null || x === undefined ? '' : x); return /[",;\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; }).join(','); }).join('\r\n'); };
+  const csv = function (filas) { return '\ufeff' + filas.map(function (f) { return f.map(function (x) { const t = x instanceof Date ? Utilities.formatDate(x, 'America/Bogota',
+      "yyyy-MM-dd'T'HH:mm:ss") : String(x === null || x === undefined ? '' : x); const t2 = /^[=+\-@\t\r]/.test(t) && !/^[-+]?\d[\d.,]*$/.test(t) ? "'" + t : t;
+      return /[",;\n\r]/.test(t2) ? '"' + t2.replace(/"/g, '""') + '"' : t2; }).join(','); }).join('\r\n'); };
   // 1) Documentos completos: se lee la hoja «Datos» una sola vez y se arma cada registro.
   const ds = datosSheet_(), dl = ds.getLastRow(), trozos = {};
   if (dl >= 2) ds.getRange(2, 1, dl - 1, 3).getValues().forEach(function (f) { (trozos[f[0]] = trozos[f[0]] || []).push({ key: f[1], texto: String(f[2]).replace(/^'/, '') }); });
@@ -8052,7 +8353,7 @@ function leerAdjunto_(p) {
   if (fila === -1) return { ok: false, error: 'No existe ' + id };
   const r = leerFila_(fila);
   if (r.borrado) return { ok: false, error: 'Ese registro fue borrado.' };
-  if (!puedeLeer_(r.tipo)) return CTX_.u ? errPermiso_('Tu usuario no puede ver este registro.') : errSesion_();
+  if (!puedeLeer_(r.tipo) || filaReservada_(r) || fueraDeSedeFila_(r)) return CTX_.u ? errPermiso_('Tu usuario no puede ver este registro.') : errSesion_();
   const doc = leerDoc_(id, false) || {};
   const it = (doc.adjuntos || []).filter(function (a) { return a && a.uid === p.uid; })[0];
   if (!it) return { ok: false, error: 'Ese adjunto no está en el registro.' };
@@ -8069,7 +8370,7 @@ function historial_(p) {
   const id = texto_(p.id), fila = filaDe_(id);
   if (fila === -1) return { ok: false, error: 'No existe ' + id };
   const r = leerFila_(fila);
-  if (!puedeLeer_(r.tipo)) return CTX_.u ? errPermiso_('Tu usuario no puede ver este registro.') : errSesion_();
+  if (!puedeLeer_(r.tipo) || filaReservada_(r) || fueraDeSedeFila_(r)) return CTX_.u ? errPermiso_('Tu usuario no puede ver este registro.') : errSesion_();
   const s = eventosSheet_(), filas = filasPorValor_(s, 2, id).sort(function (a, b) { return b - a; }).slice(0, 150), out = [];
   if (!filas.length) return { ok: true, id: id, eventos: [] };
   // Se leen por bloques de filas cercanas (no una lectura por fila).
@@ -8095,8 +8396,9 @@ function actividad_(p) {
   if (last < 2 || s.getLastColumn() < 9) return { ok: true, eventos: [] };
   const filas = s.getRange(2, 9, last - 1, 1).createTextFinder('(' + u.usuario + ')').matchCase(true).findAll().map(function (r) { return r.getRow(); })
     .concat(filasPorValor_(s, 2, u.usuario)).sort(function (a, b) { return b - a; }).filter(function (x, i, l) { return l.indexOf(x) === i; }).slice(0, 150);
+  const val = filasPorTramos_(s, filas.slice().sort(function (a, b) { return a - b; }), 9);   // v190: por bloques, no una lectura por fila
   filas.forEach(function (n) {
-    const v = s.getRange(n, 1, 1, 9).getValues()[0];
+    const v = val[n];
     out.push({ ts: v[0] instanceof Date ? v[0].toISOString() : texto_(v[0]), ref: texto_(v[1]) + (v[7] ? ' (' + texto_(v[7]) + ')' : ''), accion: texto_(v[2]), resultado: texto_(v[3]), detalle: texto_(v[4]), version: texto_(v[6]), usuario: '' });
   });
   return { ok: true, eventos: out };
@@ -8111,11 +8413,12 @@ function buscar_(p) {
   [COLS_REG.indexOf('id') + 1, COLS_REG.indexOf('titulo') + 1, COLS_REG.indexOf('responsable') + 1, COLS_REG.indexOf('resumen') + 1].forEach(function (c) {
     s.getRange(2, c, last - 1, 1).createTextFinder(q).matchCase(false).findAll().slice(0, 200).forEach(function (r) { filas[r.getRow()] = (filas[r.getRow()] || 0) + (c === 6 || c === 1 ? 3 : 1); });
   });
-  const out = [];
-  Object.keys(filas).map(Number).sort(function (a, b) { return filas[b] - filas[a] || b - a; }).some(function (n) {
-    const v = s.getRange(n, 1, 1, COLS_REG.length).getValues()[0]; if (v[11] || !puedeLeer_(texto_(v[1]))) return false;
+  const out = [], orden = Object.keys(filas).map(Number).sort(function (a, b) { return filas[b] - filas[a] || b - a; }).slice(0, 120);
+  const val = filasPorTramos_(s, orden.slice().sort(function (a, b) { return a - b; }), COLS_REG.length);   // v190: por bloques
+  orden.some(function (n) {
+    const v = val[n]; if (v[11] || !puedeLeer_(texto_(v[1]))) return false;
     let r = {}; try { r = JSON.parse(v[8] || '{}'); } catch (e) {}
-    if (actaReservada_(texto_(v[1]), r)) return false;
+    if (actaReservada_(texto_(v[1]), r) || fueraDeSede_(r)) return false;
     out.push({ tipo: texto_(v[1]), id: texto_(v[0]), titulo: corto_(v[5], 120), estado: texto_(v[3]), fecha: v[4] instanceof Date ? Utilities.formatDate(v[4], 'America/Bogota', 'yyyy-MM-dd') : texto_(v[4]).slice(0, 10), modulo: MODULO_TIPO_[texto_(v[1])] || '' });
     return out.length >= 25;
   });
@@ -8132,14 +8435,14 @@ function icsEnlace_(nuevo) {
 function calendarioIcs_(p) {
   const k = PropertiesService.getScriptProperties().getProperty('ICS_LLAVE');
   const txt = function (t) { return ContentService.createTextOutput(t).setMimeType(ContentService.MimeType.ICAL || ContentService.MimeType.TEXT); };
-  if (!k || texto_(p.k) !== k) return txt('BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Portal SSTA//ES\r\nX-WR-CALNAME:Enlace vencido\r\nEND:VCALENDAR\r\n');
+  if (!k || !igualSeguro_(texto_(p.k), k)) return txt('BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Portal SSTA//ES\r\nX-WR-CALNAME:Enlace vencido\r\nEND:VCALENDAR\r\n');
   const ev = [], hoy = hoyISO_(), desde = sumarDias_(hoy, -30), hasta = sumarDias_(hoy, 400);
   const add = function (f, titulo, desc, uid) { f = texto_(f).slice(0, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(f) || f < desde || f > hasta) return; ev.push({ f: f, t: titulo, d: desc || '', u: uid }); };
   const reg = regSheet_(), last = reg.getLastRow();
   if (last >= 2) reg.getRange(2, 1, last - 1, COLS_REG.length).getValues().forEach(function (v) {
     if (!v[0] || v[11]) return; const tipo = v[1]; if (TIPOS_SALUD_.indexOf(tipo) !== -1 || SOLO_SST.indexOf(tipo) !== -1) return;
     let r = {}; try { r = JSON.parse(v[8] || '{}'); } catch (e) { return; }
-    if (tipo === 'trabajador' && r.activo !== false) Object.keys(r.req || {}).forEach(function (q) { if (q === 'medico' || q === 'alimentos') return; add((r.req[q] || {}).vence, 'Vence ' + q.replace(/_/g, ' ') + ': ' + texto_(r.nombre), 'Personal habilitado', v[0] + '-' + q); });
+    if (tipo === 'trabajador' && r.activo !== false && !r.porRevisar) Object.keys(r.req || {}).forEach(function (q) { if (q === 'medico' || q === 'alimentos') return; add((r.req[q] || {}).vence, 'Vence ' + q.replace(/_/g, ' ') + ': ' + texto_(r.nombre), 'Personal habilitado', v[0] + '-' + q); });
     if (tipo === 'equipo' && r.activo !== false) { Object.keys(r.vencimientos || {}).forEach(function (q) { add(r.vencimientos[q], q + ': ' + texto_(r.codigo || r.nombre), 'Inventario de equipos', v[0] + '-' + q); }); if (r.mantTipo && r.mantTipo !== 'No aplica') add(r.mantProximo, 'Mantenimiento ' + texto_(r.mantTipo).toLowerCase() + ': ' + texto_(r.codigo || r.nombre), 'Inventario de equipos', v[0] + '-mant'); }
     if (tipo === 'accion' && v[3] !== 'CERRADA') add(r.fechaCompromiso, 'Acción: ' + corto_(r.accion || v[5], 80), 'Plan de acción · ' + texto_(r.responsable), v[0]);
     if (tipo === 'entrega') texto_(r.vencimientos).split(/\s*;\s*/).forEach(function (x, i) { const q = x.split('|'); if (q[1]) add(q[1], 'Reponer ' + q[0] + ': ' + texto_(r.nombre), 'EPP por vida útil', v[0] + '-' + i); });
@@ -8368,7 +8671,12 @@ function respaldoExterno_(hoy) {
   // v148: solo a la dirección que la empresa puso a propósito (antes, por defecto, al correo del asesor externo:
   // el libro lleva datos de salud y eso es transmitir datos sensibles a un tercero sin acuerdo — Ley 1581, art. 25).
   const dest = String(prop || '').split(/[,;\s]+/).map(correoValido_).filter(String);
-  if (!dest.length) return 'sin destino (pon RESPALDO_EXTERNO en las propiedades del script)';
+  // v190: mejor que el correo (sin cifrar y con tope de 20 MB): una carpeta de Drive de OTRA cuenta, compartida con
+  // esta como editor (propiedad RESPALDO_CARPETA = id de la carpeta). Si está, el correo ya no lleva los archivos.
+  const idCarpeta = String(PropertiesService.getScriptProperties().getProperty('RESPALDO_CARPETA') || '').trim();
+  let carpeta = null; if (idCarpeta) { try { carpeta = DriveApp.getFolderById(idCarpeta);
+      } catch (e) { throw new Error('no se pudo abrir la carpeta RESPALDO_CARPETA (¿la compartieron con esta cuenta como editor?)'); } }
+  if (!dest.length && !carpeta) return 'sin destino (pon RESPALDO_CARPETA o RESPALDO_EXTERNO en las propiedades del script)';
   const token = ScriptApp.getOAuthToken(), adj = [], omitidos = []; let total = 0;
   librosParaRespaldar_().forEach(function (id) {
     let nombre = id; try { nombre = DriveApp.getFileById(id).getName(); } catch (e) {}
@@ -8376,6 +8684,7 @@ function respaldoExterno_(hoy) {
       const r = UrlFetchApp.fetch('https://docs.google.com/spreadsheets/d/' + id + '/export?format=xlsx', { headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
       if (r.getResponseCode() !== 200) { omitidos.push(nombre + ' (Google respondió ' + r.getResponseCode() + ')'); return; }
       const b = r.getBlob(), n = b.getBytes().length;
+      if (carpeta) { b.setName(nombre + ' — ' + hoy + '.xlsx'); carpeta.createFile(b); adj.push(b); total += n; return; }
       if (total + n > 20 * 1024 * 1024) { omitidos.push(nombre + ' (' + Math.round(n / 1048576) + ' MB: no cabe en el correo)'); return; }   // el correo admite 25 MB
       total += n; b.setName(nombre + ' — ' + hoy + '.xlsx'); adj.push(b);
     } catch (e) { omitidos.push(nombre + ': ' + e.message); }
@@ -8383,6 +8692,11 @@ function respaldoExterno_(hoy) {
   // v142: lo que no se pudo mandar se reporta como error (antes se omitía en silencio).
   if (omitidos.length) RESPALDO_OMITIDOS_ = omitidos;
   if (!adj.length) throw new Error('no se pudo exportar ningún libro' + (omitidos.length ? ': ' + omitidos.join('; ') : ''));
+  if (carpeta) {
+    if (dest.length) MailApp.sendEmail(dest.join(','), 'Respaldo SG-SST ' + nombreEmpresa_(pf) + ' — ' + hoy, 'Se guardó la copia de seguridad semanal (' + adj.length
+        + ' archivo(s)) en la carpeta externa de respaldos. Este correo no lleva datos.');
+    return adj.length + ' archivo(s) en la carpeta externa' + (omitidos.length ? ' · SIN GUARDAR: ' + omitidos.join('; ') : '');
+  }
   MailApp.sendEmail(dest.join(','), 'Respaldo SG-SST ' + nombreEmpresa_(pf) + ' — ' + hoy, 'Copia de seguridad semanal del SG-SST (' + adj.length + ' archivo(s) de Excel).\n\nCONFIDENCIAL: incluye datos de salud de los trabajadores (Ley 1581 de 2012). Guárdala en una cuenta de la empresa con acceso restringido y no la reenvíes.\n\nGuárdala: si algún día se pierde o se daña la cuenta de Google de la empresa, con estos archivos se recupera la información.\n\nCorreo automático del Portal SSTA.', { attachments: adj });
   return adj.length + ' archivo(s) a ' + dest.join(', ') + (omitidos.length ? ' · SIN ENVIAR: ' + omitidos.join('; ') : '');
 }
@@ -8427,12 +8741,19 @@ function depurarRespaldos_(carpeta, hoy) {
 /* v142 · La bitácora «Eventos» no crece sin fin: lo de más de 12 meses pasa al libro «SG-SST Archivo»
    (hoja «Eventos»), en tandas de 20.000 filas. Corre con el respaldo semanal. */
 function rotarEventos_() {
+  // v190: con el candado (mientras se copia y se borra no puede entrar un evento nuevo en medio)
+  const yaB = LOCK_TOMADO_ > 0, lk = yaB ? null : LockService.getScriptLock();
+  if (!yaB) { try { lk.waitLock(30000); } catch (e) { return 0; } LOCK_TOMADO_++; }
+  try { return rotarEventosEnLock_(); } finally { if (!yaB) { LOCK_TOMADO_--; lk.releaseLock(); } }
+}
+function rotarEventosEnLock_() {
   const sh = eventosSheet_(), n = sh.getLastRow() - 1; if (n < 50000) return 0;
   const lim = new Date(Date.now() - 365 * 864e5), cuantas = Math.min(n, 20000), vals = sh.getRange(2, 1, cuantas, 11).getValues();   // v162: con usuario y la cadena de huellas
   let k = 0; while (k < vals.length && vals[k][0] instanceof Date && vals[k][0] < lim) k++;
   if (!k) return 0;
   const lib = libroArchivo_(), h = lib.getSheetByName('Eventos') || lib.insertSheet('Eventos');
   if (h.getLastRow() === 0) h.appendRow(['ts', 'id', 'accion', 'resultado', 'detalle', 'opId', 'version', 'tipo', 'usuario', 'hash', 'hashAnterior']);
+  try { if (!h.getProtections(SpreadsheetApp.ProtectionType.SHEET).length) { const pr = h.protect().setDescription('Bitácora archivada'); pr.removeEditors(pr.getEditors()); } } catch (e) {}   // v190
   const antes = h.getLastRow();
   h.getRange(antes + 1, 1, k, 11).setValues(vals.slice(0, k)); SpreadsheetApp.flush();
   if (h.getLastRow() - antes !== k) throw new Error('la copia de la bitácora no se verificó');   // v145: se cuenta lo que se agregó
@@ -8443,6 +8764,8 @@ function libroArchivo_() {
   const props = PropertiesService.getScriptProperties(); let id = props.getProperty('ARCHIVO_LIBRO');
   if (id) try { return SpreadsheetApp.openById(id); } catch (e) {}
   const lib = SpreadsheetApp.create('SG-SST Archivo — bitácora'); id = lib.getId(); props.setProperty('ARCHIVO_LIBRO', id);
+  try { const pr = lib.getSheets()[0].protect().setDescription('Bitácora archivada: no se edita'); pr.removeEditors(pr.getEditors());
+      if (pr.canDomainEdit()) pr.setDomainEdit(false); } catch (e) {}   // v190
   try { DriveApp.getFileById(id).moveTo(carpetaRaiz_('CARPETA_RESPALDOS', 'Respaldos SG-SST')); } catch (e) {}
   return lib;
 }
@@ -8567,6 +8890,7 @@ function itemsRss_(xml) {
   items.slice(0, 40).forEach(function (it) { out.push({ titulo: tag(it, 'title'), enlace: tag(it, 'link'), fecha: tag(it, 'pubDate') }); });
   return out;
 }
+function iso10_(t) { const x = texto_(t).slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(x) ? x : ''; }   // v175
 function fechaIso_(t) { const d = new Date(t); return isNaN(d.getTime()) ? '' : Utilities.formatDate(d, 'America/Bogota', 'yyyy-MM-dd'); }
 /** "Resolución 1843 de 2025" → clave para saber si ya está en la matriz legal. */
 function claveNorma_(t) {
@@ -8627,7 +8951,8 @@ function subirListaGen_() { try { PropertiesService.getScriptProperties().setPro
 function listaVista_() {
   if (!CTX_.modo) return 'abierto';
   if (!CTX_.u) return 'sin-sesion';
-  return 'u:' + texto_(CTX_.u.usuario) + ':' + texto_(CTX_.u.rol) + (sstConSesion_() ? ':sst' : '');
+  return 'u:' + texto_(CTX_.u.usuario) + ':' + texto_(CTX_.u.rol) + ':' + texto_(CTX_.u.comites) + ':' + texto_(CTX_.u.sedes) + (sstConSesion_() ? ':sst' : '');
+      // v190: con los comités (cambian lo que se ve de Convivencia)
 }
 function msDe_(v) { if (v instanceof Date) return v.getTime(); const x = Date.parse(texto_(v)); return isNaN(x) ? 0 : x; }
 /** Lee filas sueltas (números de fila en orden ascendente) en pocas llamadas. Las que quedan a menos de TRAMO_HUECO_
@@ -8652,11 +8977,27 @@ function filasPorTramos_(sheet, filas, ncols) {
   return out;
 }
 /** Una fila de «Registros» como sale en las listas, o null si este usuario no la puede ver o está borrada. */
+/* v191 · Permisos por sede o frente de obra, en el servidor: a un usuario que no es admin ni SST se le pueden marcar
+   sedes (Usuarios). Entonces solo ve y cambia lo de esas sedes. Un registro sin sede, centro o área es de todos. */
+function sedesDe_(res) {
+  const out = [];
+  ['sede', 'centro', 'centroCostos', 'obra', 'area', 'frente'].forEach(function (k) { const v = res && res[k]; if (!v) return;
+      [].concat(v).forEach(function (x) { String(x).split(',').forEach(function (y) { if (y.trim()) out.push(y.trim()); }); }); });
+  return out;
+}
+function fueraDeSedeFila_(r) { let x = {}; try { x = JSON.parse((r && r.resumen) || '{}'); } catch (e) {} return fueraDeSede_(x); }
+function fueraDeSede_(res) {
+  if (!CTX_.modo || !CTX_.u || esSst_()) return false;
+  const mias = String(CTX_.u.sedes || '').split(',').map(function (x) { return x.trim().toLowerCase(); }).filter(String); if (!mias.length) return false;
+  const suyas = sedesDe_(res).map(function (x) { return x.toLowerCase(); }); if (!suyas.length) return false;
+  return !suyas.some(function (x) { return mias.some(function (m) { return x === m || x.indexOf(m) !== -1 || m.indexOf(x) !== -1; }); });
+}
 function filaLista_(v, libre) {
   if (!v[0] || v[11]) return null;
   if (!puedeLeer_(v[1]) && !(libre && v[1] === 'trabajador')) return null;
   let res = {}; try { res = JSON.parse(v[8] || '{}'); } catch (err) {}
   if (actaReservada_(v[1], res)) return null;
+  if (fueraDeSede_(res)) return null;   // v191
   if (v[1] === 'trabajador' && !sstConSesion_()) sinRestricciones_(res.req);
   if (v[1] === 'trabajador' && !CTX_.u) res = trabajadorPublico_(res);
   return { id: v[0], tipo: v[1], version: v[2], estado: v[3], fecha: fechaISO_(v[4]), titulo: v[5], responsable: v[6], vence: fechaISO_(v[7]),
@@ -8700,10 +9041,13 @@ function doGet(e) {
   if (p.action === 'verificarCertificado') return jsonOut_(verificarCertificado_(p));
   if (p.action === 'pantalla') return jsonOut_(pantallaPlanta_(p));   // v169: el televisor de la planta, con su enlace (solo cifras)
   if (p.action === 'contratistaPortal') return jsonOut_(contratistaPortal_(p));   // v162: el contratista ve lo suyo con su enlace   // v162: el QR del certificado, sin usuario
-  if (!checkToken_(p.token)) return jsonOut_({ ok: false, error: 'La clave del portal no es correcta. Pídele la clave vigente al líder SST y vuelve a entrar.', codigoError: 'CLAVE' });
-  iniciarContexto_(p.sesion);
   // v162 · Modo auditor: un enlace con vencimiento, solo lectura y solo de los módulos que se le dieron.
-  if (p.auditor) { const ra = contextoAuditor_(p); if (ra) return jsonOut_(ra); }
+  // v174: el enlace ES la llave del auditor; no se le pide la clave del portal (antes la pedía y la rechazaba).
+  if (p.auditor) { iniciarContexto_(''); const ra = contextoAuditor_(p); if (ra) return jsonOut_(ra); }
+  else {
+    if (!checkToken_(p.token)) return jsonOut_({ ok: false, error: 'La clave del portal no es correcta. Pídele la clave vigente al líder SST y vuelve a entrar.', codigoError: 'CLAVE' });
+    iniciarContexto_(p.sesion);
+  }
   if (p.action === 'ping') return jsonOut_({ ok: true, servicio: 'SG-SST', version: VERSION_SGSST, usuarios: CTX_.modo, yo: yo_() });
   if (p.action === 'sal') return jsonOut_(Object.assign({ ok: true }, salDe_(p.usuario)));
   if (p.action === 'historial') return jsonOut_(historial_(p));
@@ -8726,8 +9070,13 @@ function doGet(e) {
   if (p.action === 'novedadesNormas') { if (CTX_.modo && !CTX_.u) return jsonOut_(errSesion_()); return jsonOut_(novedadesNormas_(p.forzar === '1')); }
 
   if (p.action === 'actaPublica') return jsonOut_(actaPublica_(p));
+  if (p.action === 'documentosTrabajadores') return jsonOut_(documentosTrabajadores_());   // v180: políticas y revisión por la dirección, a la vista de todos los trabajadores
   if (p.action === 'contactoEmergencia') return jsonOut_(contactoEmergencia_(p));   // v151: en una emergencia, sin usuario, con la cédula exacta   // v149: quien recibe el enlace ve SOLO esa acta, sin usuario
-  if (p.action === 'enlaceActa') { if (CTX_.modo && !CTX_.u) return jsonOut_(errSesion_()); if (!puedeLeer_('reunion')) return jsonOut_(errPermiso_('Tu usuario no puede ver actas.')); return jsonOut_({ ok: true, id: texto_(p.id), clave: claveActa_(p.id) }); }
+  if (p.action === 'enlaceActa') { if (CTX_.modo && !CTX_.u) return jsonOut_(errSesion_());
+      if (!puedeLeer_('reunion')) return jsonOut_(errPermiso_('Tu usuario no puede ver actas.')); { const fA = filaDe_(texto_(p.id)); if (fA === -1) return jsonOut_({ ok: false,
+      error: 'No se encontró el acta.' }); const rA = leerFila_(fA); if (rA.tipo !== 'reunion'
+      || filaReservada_(rA)) return jsonOut_(errPermiso_('Tu usuario no puede ver esta acta.')); if (CTX_.u
+      && CTX_.u.rol === 'consulta') return jsonOut_(errPermiso_('El rol de consulta no genera enlaces de firma.')); } return jsonOut_({ ok: true, id: texto_(p.id), clave: claveActa_(p.id) }); }
   if (p.action === 'papelera') return jsonOut_(papelera_());
   if (p.action === 'sellos') return jsonOut_(verificarSellos_(texto_(p.id)));
   if (p.action === 'list' || p.list) {
@@ -8767,6 +9116,7 @@ function doGet(e) {
     const doc = leerDoc_(id, true);
     if (!doc) return jsonOut_({ ok: false, error: 'No se pudo leer ' + id });
     if (actaReservada_(r.tipo, doc)) return jsonOut_(errPermiso_('Las actas del Comité de Convivencia son reservadas.'));
+    { let rs = {}; try { rs = JSON.parse(r.resumen || '{}'); } catch (e) {} if (fueraDeSede_(rs)) return jsonOut_(errPermiso_('Ese registro es de otra sede.')); }   // v191
     if (r.tipo === 'trabajador' && !sstConSesion_()) sinRestricciones_(doc.requisitos);
     // v148: lesión e incapacidad de un accidente son datos de salud: solo SST y el comité (que investiga) los ven.
     if (r.tipo === 'reporte' && !sstConSesion_() && !(CTX_.u && CTX_.u.rol === 'comite') && doc.lesionado) { doc.lesionado = { nombre: doc.lesionado.nombre || '' }; delete doc.incapacidad; }
@@ -8827,7 +9177,7 @@ function empresaPublica_(codigo) {
 /** URL base del servidor de un cliente y si es un servidor único (raíz con /<módulo>). */
 function servidorCliente_(d) {
   const b = texto_(d.servidor).trim().replace(/\/+$/, '');
-  if (!/^https:\/\//.test(b)) return null;
+  if (!/^https:\/\/script\.google(usercontent)?\.com\/(a\/[^/]+\/)?macros\/s\/[\w-]+\/exec$/.test(b)) return null;   // v190: solo servidores de Apps Script (antes cualquier https)
   return { base: b, unico: d.modo !== 'sgsst' };
 }
 function apagadosDe_(config) {
@@ -8840,7 +9190,10 @@ function enviarModulos_(d) {
   if (!s || !s.unico) return { ok: false, error: 'Su servidor no es un servidor único: los módulos solo se ocultan en la pantalla.' };
   const llave = texto_(d.llaveProveedor).trim();
   if (!llave) return { ok: false, error: 'Falta la llave del proveedor (sale en su verConfiguracion).' };
-  const carga = JSON.stringify({ apagados: apagadosDe_(d.config), ts: Date.now() });
+  // v190: con los módulos va la fecha de la licencia, para que SU servidor haga cumplir el «solo lectura»
+  let hasta = ''; try { const l = String((d.config && d.config.licencia) || d.licencia || '').split('.')[0];
+      if (l) hasta = String(JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(l + '==='.slice((l.length + 3) % 4))).getDataAsString()).hasta || ''); } catch (e) {}
+  const carga = JSON.stringify({ apagados: apagadosDe_(d.config), ts: Date.now(), licenciaHasta: /^\d{4}-\d{2}-\d{2}$/.test(hasta) ? hasta : '' });
   const firma = Utilities.base64Encode(Utilities.computeHmacSha256Signature(carga, llave));
   try {
     const res = UrlFetchApp.fetch(s.base, { method: 'post', contentType: 'text/plain;charset=utf-8', payload: JSON.stringify({ __proveedor: { carga: carga, firma: firma } }), muteHttpExceptions: true, followRedirects: true });
@@ -8862,6 +9215,17 @@ function publicarCliente_(id) {
 }
 /** ▶ Ejecutar (o cada mañana con instalarVigilancia): prueba el servidor de cada cliente. */
 function vigilarClientes() { CTX_ = { modo: false, u: null, colUsuario: false }; return vigilarClientes_(true); }
+/** v190: corre fn con el candado del script (o sin pedirlo otra vez si ya se tiene). */
+/** v190: un secreto del servidor que se crea una sola vez (con el candado: dos peticiones a la vez creaban dos y una dejaba de servir). */
+function secretoUnico_(nombre) {
+  const pr = PropertiesService.getScriptProperties(); let v = pr.getProperty(nombre); if (v) return v;
+  return conCandado_(function () { let w = pr.getProperty(nombre); if (!w) { w = Utilities.getUuid() + Utilities.getUuid(); pr.setProperty(nombre, w); } return w; });
+}
+function conCandado_(fn) {
+  if (LOCK_TOMADO_ > 0) return fn();
+  const lk = LockService.getScriptLock(); lk.waitLock(30000); LOCK_TOMADO_++;
+  try { return fn(); } finally { LOCK_TOMADO_--; lk.releaseLock(); }
+}
 function vigilarClientes_(conCorreo) {
   const lista = clientesVigentes_().filter(function (x) { return x.estado !== 'INACTIVO'; });
   const docs = lista.map(function (x) { return leerDoc_(x.id, false) || {}; });
@@ -8877,7 +9241,7 @@ function vigilarClientes_(conCorreo) {
   const ahora = new Date().toISOString(), resultados = [], problemas = [];
   lista.forEach(function (x, i) {
     const d = docs[i], k = idx.indexOf(i);
-    let est = 'sin', det = 'Sin servidor registrado', ver = '', apag = null, uso = null, guia = null;
+    let est = 'sin', det = 'Sin servidor registrado', ver = '', apag = null, uso = null, guia = null, erroresC = null;
     if (k !== -1) {
       const res = respuestas[k];
       let j = null; try { j = res ? JSON.parse(res.getContentText()) : null; } catch (e) {}
@@ -8886,6 +9250,7 @@ function vigilarClientes_(conCorreo) {
       else if (j.ok) {
         est = 'ok'; ver = texto_(j.version); det = 'Responde' + (ver ? ' · ' + ver : ''); if (Array.isArray(j.apagados)) apag = j.apagados.slice().sort();
         if (j.uso && typeof j.uso === 'object') uso = JSON.stringify(j.uso).slice(0, 4000);   // v169: registros por módulo y mes
+        if (Array.isArray(j.errores)) erroresC = JSON.stringify(j.errores.slice(0, 20)).slice(0, 4000);   // v190: errores anónimos de sus celulares
         if (Array.isArray(j.guia)) { const g = j.guia.slice(0, 30); while (g.length && JSON.stringify(g).length > 3800) g.pop(); guia = JSON.stringify(g); }   // v173: lo que su guía no supo responder
       }
       else if (j.codigoError === 'CLAVE') { est = 'mal'; det = 'No acepta la clave guardada para este cliente'; }
@@ -8897,9 +9262,13 @@ function vigilarClientes_(conCorreo) {
     let reenvio = null;
     if (est === 'ok' && apag && d.config && d.llaveProveedor && JSON.stringify(apag) !== JSON.stringify(apagadosDe_(d.config))) { reenvio = enviarModulos_(d); if (reenvio.ok) apag = apagadosDe_(d.config); }
     const antes = texto_(x.resumen.estadoServidor);
-    guardar_({ action: 'parche', tipo: 'cliente', id: x.id, campos: { estadoServidor: est, detalleServidor: det, revisadoServidor: ahora, versionServidor: ver || texto_(x.resumen.versionServidor), apagadosServidor: apag ? apag.join(',') : texto_(x.resumen.apagadosServidor),
-                         usoServidor: uso || texto_(x.resumen.usoServidor), guiaServidor: guia || texto_(x.resumen.guiaServidor) },
-               opId: 'vig-' + x.id + '-' + ahora, _interno: true, _sinVersion: true, _sistema: true });
+    // v190: solo se escribe si algo cambió, y con el candado (la consulta a los servidores va fuera de él)
+    const cambio = antes !== est || texto_(x.resumen.detalleServidor) !== det || texto_(x.resumen.versionServidor) !== (ver || texto_(x.resumen.versionServidor)) || !!uso || !!guia || !!erroresC ||
+      (apag ? apag.join(',') : texto_(x.resumen.apagadosServidor)) !== texto_(x.resumen.apagadosServidor) || texto_(x.resumen.revisadoServidor).slice(0, 10) !== ahora.slice(0, 10);
+    if (cambio) conCandado_(function () { guardar_({ action: 'parche', tipo: 'cliente', id: x.id, campos: { estadoServidor: est, detalleServidor: det, revisadoServidor: ahora,
+        versionServidor: ver || texto_(x.resumen.versionServidor), apagadosServidor: apag ? apag.join(',') : texto_(x.resumen.apagadosServidor),
+                         usoServidor: uso || texto_(x.resumen.usoServidor), guiaServidor: guia || texto_(x.resumen.guiaServidor), erroresServidor: erroresC || texto_(x.resumen.erroresServidor) },
+               opId: 'vig-' + x.id + '-' + ahora, _interno: true, _sinVersion: true, _sistema: true }); });
     const r = { id: x.id, nombre: texto_(x.resumen.nombre), estado: est, detalle: det, version: ver, nuevo: antes !== est || texto_(x.resumen.detalleServidor) !== det, reenvioModulos: reenvio };
     resultados.push(r);
     if (est === 'mal' || (est === 'ok' && ver && ver !== VERSION_SGSST)) problemas.push(r);
@@ -9057,7 +9426,8 @@ function instalarAvisosDiarios() {
    pendientes del inicio. Cada pendiente:
    {nivel: 'vencido'|'pronto', texto, fecha, responsable, modulo, tipo, id, diario}
    (diario: false → no va en el correo diario; son tareas del mes, no vencimientos). */
-const MODULO_TIPO_ = { reintegro: 'salud.html', habeas: 'habeas.html', solrepo: 'entrega-epp.html', pvecaso: 'pve.html', sve: 'pve.html', informecc: 'convivencia.html', dotacion: 'dotacion.html', dotaperfil: 'dotacion.html', custodiahc: 'matrices-iso.html?m=custodiahc', evid0312: 'evidencias.html', competencia: 'matrices-iso.html', auditorint: 'matrices-iso.html?m=auditorint', calibracion: 'matrices-iso.html?m=calibracion', comunicacion: 'matrices-iso.html', retencion: 'matrices-iso.html', trabajador: 'habilitacion.html', equipo: 'inspecciones.html', accion: 'plan-accion.html', reporte: 'reportes.html', queja: 'convivencia.html',
+const MODULO_TIPO_ = { cumple1040: 'convivencia.html#d1040',
+  tarea: 'index.html#agenda', reintegro: 'salud.html', habeas: 'habeas.html', solrepo: 'entrega-epp.html', pvecaso: 'pve.html', sve: 'pve.html', informecc: 'convivencia.html', dotacion: 'dotacion.html', dotaperfil: 'dotacion.html', custodiahc: 'matrices-iso.html?m=custodiahc', evid0312: 'evidencias.html', competencia: 'matrices-iso.html', auditorint: 'matrices-iso.html?m=auditorint', calibracion: 'matrices-iso.html?m=calibracion', comunicacion: 'matrices-iso.html', retencion: 'matrices-iso.html', trabajador: 'habilitacion.html', equipo: 'inspecciones.html', accion: 'plan-accion.html', reporte: 'reportes.html', queja: 'convivencia.html',
   auditoria: 'auditorias.html', sustancia: 'quimicos.html', gestquim: 'quimicos.html', lugarquim: 'quimicos.html', respel: 'ambiental.html#residuos', medicion: 'peligros.html', emergencia: 'emergencias.html', examen: 'salud.html', psico: 'salud.html',
   politica: 'documental.html', legal: 'documental.html', documento: 'documental.html', proveedor: 'proveedores.html', compraprov: 'proveedores.html', cambio: 'documental.html', contratista: 'contratistas.html',
   induccion: 'induccion.html', programa: 'programas.html', pesv: 'pesv.html', vehiculo: 'pesv.html', conductor: 'pesv.html', cliente: 'asesor.html', pqrs: 'calidad.html',
@@ -9091,7 +9461,18 @@ function mismoNombre_(a, b) {
 }
 function ultimoDiaMes_(mes) { return sumarDias_(sumarDias_(mes + '-01', 32).slice(0, 8) + '01', -1); }
 /** dias: ventana de lo próximo (15 por defecto; el calendario del inicio pide hasta 62). */
+/* v191: pendientes_ recorre todo Registros: con varios usuarios abriendo el inicio era lento. Se guarda 10 minutos en
+   caché, atada a la «generación» de la lista (cambia con cada escritura) y al día: nunca se entrega algo viejo. */
 function pendientes_(dias) {
+  const c = cacheScript_(); let gen = c ? c.get('pend:gen') : null;
+  if (c && !gen) { gen = String(Date.now()); c.put('pend:gen', gen, 21600); }
+  const k = c ? 'pend:' + gen + ':' + hoyISO_() + ':' + (Number(dias) || 15) : '';
+  if (c) { try { const v = c.get(k); if (v) return JSON.parse(v); } catch (e) {} }
+  const r = pendientesCalc_(dias);
+  if (c) { try { const t = JSON.stringify(r); if (t.length < 95000) c.put(k, t, 600); } catch (e) {} }
+  return r;
+}
+function pendientesCalc_(dias) {
   const hoy = hoyISO_(), en15 = sumarDias_(hoy, Math.min(62, Math.max(15, Number(dias) || 15))), items = [];
   const add = function (nivel, texto, fecha, extra) { items.push(Object.assign({ nivel: nivel, texto: texto, fecha: fecha || '', responsable: '', modulo: '', tipo: '', id: '', diario: true }, extra || {})); };
   const comites = {}, reunidos = {}, gen = [], epp = {}, inactivos = {}, reportesAnuales = {}, inspHechas = [], progs = [], autoMes = {}, mesesConDatos = {}, cierres = {}, planes = {};
@@ -9100,13 +9481,13 @@ function pendientes_(dias) {
   filas.forEach(function (v) {
     if (!v[0] || v[11]) return;
     let r = {}; try { r = JSON.parse(v[8] || '{}'); } catch (e) {}
-    const tipo = v[1], base = { tipo: tipo, id: v[0], modulo: MODULO_TIPO_[tipo] || '' };
+    const tipo = v[1], base = { tipo: tipo, id: v[0], modulo: MODULO_TIPO_[tipo] || '', _reservada: actaReservada_(tipo, r), _sedes: sedesDe_(r).join(',') };   // v192: se filtra al entregar
     const anotar = function (fecha, txt, extra) {
       if (!fecha) return;
       const x = Object.assign({}, base, extra || {});
       if (fecha < hoy) add('vencido', txt, fecha, x); else if (fecha <= en15) add('pronto', txt, fecha, x);
     };
-    if (tipo === 'trabajador' && r.activo !== false) Object.keys(r.req || {}).forEach(function (k) { anotar(r.req[k].vence, r.nombre + ' — ' + (NOMBRE_REQ_[k] || k)); });
+    if (tipo === 'trabajador' && r.activo !== false && !r.porRevisar) Object.keys(r.req || {}).forEach(function (k) { anotar(r.req[k].vence, r.nombre + ' — ' + (NOMBRE_REQ_[k] || k)); });
     if (tipo === 'equipo' && r.activo !== false) Object.keys(r.vencimientos || {}).forEach(function (k) { anotar(r.vencimientos[k], (r.codigo || r.nombre) + ' — ' + k, { modulo: 'inspecciones.html#' + v[0] }); });
     // v157: más fuentes en los pendientes (bandeja de cada persona)
     if (tipo === 'equipo' && r.activo !== false && r.mantTipo && r.mantTipo !== 'No aplica') anotar(r.mantProximo, (r.codigo || r.nombre) + ' — mantenimiento ' + String(r.mantTipo).toLowerCase(), { modulo: 'inspecciones.html#' + v[0] });
@@ -9119,6 +9500,11 @@ function pendientes_(dias) {
       }
       const txtVence = 'Reintegro: vencen las restricciones de ' + r.nombre + ' (pedir concepto de control antes de levantarlas)';
       if (r.temporalidad === 'Temporales') anotar(r.venceRestriccion, txtVence, { modulo: 'salud.html#reintegro' });
+    }
+    if (tipo === 'tarea' && r.estado !== 'HECHA' && r.fecha) {   // v174: tareas propias y su recordatorio
+      const ext = { responsable: texto_(r.responsable), modulo: 'index.html#agenda' }, antes = { 'Un día antes': 1, 'Tres días antes': 3, 'Una semana antes': 7 }[r.recordar] || 0;
+      anotar(r.fecha, 'Tarea: ' + corto_(r.titulo, 90) + (r.hora ? ' (' + texto_(r.hora).slice(0, 5) + ')' : ''), ext);
+      if (antes) { const f = sumarDias_(r.fecha, -antes); if (f >= hoy) anotar(f, 'Recordatorio: «' + corto_(r.titulo, 80) + '» es el ' + r.fecha, Object.assign({ recordatorio: true }, ext)); }
     }
     if (tipo === 'pvecaso' && r.estado !== 'Egresado') anotar(r.proximaEvaluacion, 'PVE ' + corto_(r.programa, 40) + ': evaluación de ' + r.nombre, { modulo: 'pve.html' });
     if (tipo === 'trabajador' && r.activo !== false && r.restr && r.restr.hasta) anotar(r.restr.hasta, r.nombre + ' — termina la restricción médica (pedir concepto de control)', { tipo: 'examen', modulo: 'salud.html' });
@@ -9144,6 +9530,12 @@ function pendientes_(dias) {
       anotar(r.venceEtapa, 'Convivencia ' + r.codigo + ' — ' + r.etapa);
       anotar(r.venceTotal, 'Convivencia ' + r.codigo + ' — límite de 65 días');
     }
+    // v175 · Decreto 1040 de 2026: en acoso sexual, las medidas de protección pedidas se adoptan en máximo 5 días hábiles.
+    if (tipo === 'queja' && r.medSexual && r.medSolicitud && !r.medAdopcion) {
+      anotar(sumarHabiles_(r.medSolicitud, 5), 'Convivencia ' + r.codigo + ' — adoptar las medidas de protección (Decreto 1040: 5 días hábiles)');
+    }
+    // Cumplimiento del Decreto 1040: la capacitación y la socialización son anuales.
+    if (tipo === 'cumple1040' && r.capacitacion) anotar(sumarDias_(r.capacitacion, 365), 'Decreto 1040: repetir la capacitación anual sobre acoso y violencia en el trabajo');
     if (tipo === 'auditoria' && r.estado === 'PROGRAMADA') anotar(r.fechaPlan, 'Auditoría: ' + r.titulo);
     // v162: una solicitud de datos personales es pendiente desde que llega (plazo legal corto), no solo 15 días antes.
     if (tipo === 'habeas' && r.estado !== 'RESPONDIDA') { add(r.vence < hoy ? 'vencido' : 'pronto', 'Responder ' + (r.clase || 'solicitud').toLowerCase() + ' de datos personales de ' + texto_(r.nombre) + ' (Ley 1581)', r.vence, base); return; }
@@ -9269,7 +9661,7 @@ function pendientesLista_(dias) {
   if (CTX_.modo && !CTX_.u) return errSesion_();
   if (CTX_.modo && CTX_.u.debeCambiar === 'Sí') return { ok: false, codigoError: 'CAMBIAR', error: 'Primero cambia tu clave temporal.' };
   const p = pendientes_(dias);
-  const items = p.items.filter(function (x) { return !CTX_.modo || esSst_() || SOLO_SST.indexOf(x.tipo) === -1; }).map(function (x) {
+  const items = p.items.filter(function (x) { return (!CTX_.modo || esSst_() || SOLO_SST.indexOf(x.tipo) === -1) && !x._reservada && !fueraDeSede_({ sede: x._sedes || '' }); }).map(function (x) {
     // v148: a quien no es SST no se le dice a quién le toca examen médico (dato de salud): texto genérico.
     const txt = !sstConSesion_() && x.tipo === 'trabajador' && /m[eé]dic|examen|concepto/i.test(x.texto) ? String(x.texto).split(/\s+[—-]\s+/)[0] + ' — requisito de Personal habilitado por renovar' : x.texto;
     return { nivel: x.nivel, texto: txt, fecha: x.fecha, responsable: x.responsable, modulo: x.modulo, tipo: x.tipo, id: x.id, asesor: !!x.asesor };
@@ -9338,13 +9730,68 @@ function informeMensual() {
   registrarEvento_('', 'CORREO', 'APLICADO', 'Informe del mes ' + mes + ' a ' + para.join(', '), '', '', 'informe');
   return 'Informe de ' + mes + ' enviado a ' + para.join(', ') + '.';
 }
+/* v191 · Versión del esquema de datos: cada cambio de estructura es un paso numerado que corre UNA vez, en orden,
+   con el activador diario (tiene tiempo) o a mano con ▶ actualizarEsquema. Así se pueden ir quitando los parches
+   viejos de compatibilidad sabiendo en qué versión está cada libro. */
+const ESQUEMA_ = [
+  { v: 1, que: 'Fotos y firmas de la hoja Imagenes a Drive', fn: function () { return /^listo/.test(migrarImagenesADrive()); } }
+];
+function actualizarEsquema() {
+  const pr = PropertiesService.getScriptProperties(); let v = Number(pr.getProperty('ESQUEMA_VERSION') || 0); const hechos = [];
+  for (let i = 0; i < ESQUEMA_.length; i++) {
+    const m = ESQUEMA_[i]; if (m.v <= v) continue;
+    let ok = false; try { ok = m.fn(); } catch (e) { registrarEvento_('ESQUEMA', 'ESQUEMA', 'RECHAZADO', 'Paso ' + m.v + ' (' + m.que + '): ' + e.message, '', '', ''); break; }
+    if (!ok) { hechos.push(m.que + ': sigue en la próxima ejecución'); break; }
+    v = m.v; pr.setProperty('ESQUEMA_VERSION', String(v)); hechos.push(m.que + ': listo');
+    registrarEvento_('ESQUEMA', 'ESQUEMA', 'APLICADO', 'Esquema en la versión ' + v + ' (' + m.que + ')', '', '', '');
+  }
+  return 'Esquema en la versión ' + v + ' de ' + ESQUEMA_[ESQUEMA_.length - 1].v + (hechos.length ? ' · ' + hechos.join(' · ') : '');
+}
+/* ── v191 · Avisos por Telegram (o cualquier webhook) para lo crítico ────────────────────────────────
+   En obra casi nadie mira el correo. El administrador pega en Usuarios el token de un bot de Telegram y el id del grupo
+   (o una URL de webhook https, p. ej. Teams). Se avisa: accidente de trabajo, incidente grave, queja de convivencia o
+   buzón nuevo, y cada mañana lo vencido. Nunca nombres de lesionados, ni el contenido de quejas o salud. */
+function avisoExterno_(texto) {
+  const pr = PropertiesService.getScriptProperties(), tok = pr.getProperty('TELEGRAM_TOKEN'), chat = pr.getProperty('TELEGRAM_CHAT'), hook = pr.getProperty('WEBHOOK_AVISOS');
+  const msg = '⚠️ ' + nombreEmpresa_(perfilEmpresa_()) + ' · ' + String(texto).slice(0, 900);
+  try {
+    if (tok && chat) UrlFetchApp.fetch('https://api.telegram.org/bot' + tok + '/sendMessage', { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+        payload: JSON.stringify({ chat_id: chat, text: msg, disable_web_page_preview: true }) });
+    if (hook && /^https:\/\//.test(hook)) UrlFetchApp.fetch(hook, { method: 'post', contentType: 'application/json', muteHttpExceptions: true, payload: JSON.stringify({ text: msg }) });
+    return !!((tok && chat) || hook);
+  } catch (e) { return false; }
+}
+function alertaCritica_(tipo, id, d) {
+  if (tipo === 'reporte' && /accidente/i.test(texto_(d.clase))) avisoExterno_('Accidente de trabajo reportado (' + texto_(id) + ')' + (d.mortal ? ' — MORTAL' : d.grave
+      ? ' — GRAVE' : '') + ' · ' + texto_(d.fecha) + ' ' + texto_(d.hora) + ' · ' + corto_(d.lugar, 60) + '. FURAT: 2 días hábiles.');
+  else if (tipo === 'reporte' && /incidente/i.test(texto_(d.clase)) && /alto|grave/i.test(texto_(d.potencial))) avisoExterno_('Incidente de alto potencial reportado (' + texto_(id)
+      + ') · ' + corto_(d.lugar, 60) + '.');
+  else if (tipo === 'queja') avisoExterno_('Llegó una queja al Comité de Convivencia (' + texto_(id) + '). El contenido es reservado: ábrela en el portal.');
+  else if (tipo === 'buzon') avisoExterno_('Llegó un mensaje al buzón (' + texto_(id) + ').');
+}
+function avisosExternosConfig_(body) {
+  const pr = PropertiesService.getScriptProperties();
+  if (body.probar) return avisoExterno_('Prueba de avisos del Portal SSTA: si ves esto, quedó bien.') ? { ok: true } : { ok: false, error: 'No hay a dónde avisar o falló el envío.' };
+  const tok = texto_(body.token_tg).trim(), chat = texto_(body.chat).trim(), hook = texto_(body.webhook).trim();
+  if (tok && !/^\d{5,}:[\w-]{20,}$/.test(tok)) return { ok: false, error: 'Ese no parece un token de bot de Telegram (número:letras).' };
+  if (hook && !/^https:\/\//.test(hook)) return { ok: false, error: 'El webhook debe empezar por https://' };
+  if (!tok && !chat && !hook) ['TELEGRAM_TOKEN', 'TELEGRAM_CHAT', 'WEBHOOK_AVISOS'].forEach(function (k) { pr.deleteProperty(k); });   // todo vacío = apagar
+  else { if (tok) pr.setProperty('TELEGRAM_TOKEN', tok); if (chat) pr.setProperty('TELEGRAM_CHAT', chat); if (hook) pr.setProperty('WEBHOOK_AVISOS', hook); }   // lo vacío conserva lo anterior
+  registrarEvento_('AVISOS', 'AVISOS', 'APLICADO', 'Avisos externos ' + (tok || hook ? 'configurados' : 'quitados'), '', '', 'config');
+  return { ok: true, activos: !!((pr.getProperty('TELEGRAM_TOKEN') && pr.getProperty('TELEGRAM_CHAT')) || pr.getProperty('WEBHOOK_AVISOS')) };
+}
 function avisoDiario() {
+  try { if (Number(PropertiesService.getScriptProperties().getProperty('ESQUEMA_VERSION') || 0) < ESQUEMA_[ESQUEMA_.length - 1].v) actualizarEsquema();
+      } catch (e) { console.log('Esquema: ' + e.message); }   // v191
   // Servidores actualizados desde una versión anterior: el resumen del lunes se programa solo la primera vez.
   try { if (!ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'avisoSemanal'; }))
     ScriptApp.newTrigger('avisoSemanal').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(7).inTimezone('America/Bogota').create(); } catch (e) { console.log('Resumen del lunes: ' + e.message); }
   let tareas = 0; try { tareas = avisoTareasAsesor_(); } catch (e) { console.log('Avisos de tareas del asesor: ' + e.message); }
   let personales = 0; try { personales = avisoPersonalDiario_(); } catch (e) { console.log('Avisos personales: ' + e.message); }
   try { if (hoyISO_().slice(8) === '01') informeMensual(); } catch (e) { console.log('Informe del mes: ' + e.message); }
+  // v191: resumen de lo vencido también por Telegram / webhook (solo cifras)
+  try { if (regSheet_().getLastRow() >= 2) { const i0 = pendientes_().items.filter(function (x) { return x.diario; }); if (i0.length) { const c0 = cuerpoAviso_(i0);
+      if (c0.vencido) avisoExterno_('Hoy hay ' + c0.vencido + ' tema(s) vencido(s) y ' + c0.pronto + ' por vencer en el SG-SST. Revísalos en el portal.'); } } } catch (e) {}
   const dest = correos_(); if (!dest.length) return 'Sin correos configurados.' + (tareas ? ' Avisos de tareas del asesor: ' + tareas + '.' : '');
   const hoy = hoyISO_();
   if (regSheet_().getLastRow() < 2) return 'Nada que revisar.';
@@ -9374,7 +9821,17 @@ function guardarMisAvisos_(body) {
 }
 function avisosPorRol_(body) {
   const no = soloAdmin_(); if (no) return no;
-  const r = {}; Object.keys(body.roles || {}).forEach(function (k) { if (ROLES[k] && FREC_AVISOS_.indexOf(body.roles[k]) !== -1) r[k] = { frec: body.roles[k] }; });
+  // v174: además de la frecuencia, cada rol puede tener correos adicionales (varios) que reciben el resumen de ese rol.
+  const malos = [], r = {};
+  Object.keys(body.roles || {}).forEach(function (k) {
+    if (!ROLES[k] || FREC_AVISOS_.indexOf(body.roles[k]) === -1) return;
+    const cs = [];
+    String((body.correos || {})[k] || '').split(/[\s,;]+/).filter(Boolean).forEach(function (c) {
+      const v = correoValido_(c); if (!v) malos.push(c); else if (cs.indexOf(v) === -1) cs.push(v);
+    });
+    r[k] = { frec: body.roles[k] }; if (cs.length) r[k].correos = cs.slice(0, 8);
+  });
+  if (malos.length) return { ok: false, error: 'Revisa estos correos: ' + malos.slice(0, 5).join(', ') + '.' };
   PropertiesService.getScriptProperties().setProperty('AVISOS_ROL', JSON.stringify(r)); return { ok: true, roles: r };
 }
 function avisoPersonalDiario_() {
@@ -9400,6 +9857,28 @@ function avisoPersonalDiario_() {
       'Hola ' + texto_(u.nombre).split(' ')[0] + ',\n\n' + nuevo.map(ln).join('\n') + (atras ? '\n\nTienes ' + atras + ' pendiente(s) atrasado(s).' : '') +
       '\n\nÁbrelo en el portal: Gestión → Hoy.' + (sitio ? '\n' + sitio : '') + '\n\nCorreo automático del Portal SSTA.');
     n++;
+  });
+  // v174 · Correos adicionales por rol: reciben lo de ese rol (SST y administrador: todo; los demás: lo que no es solo de SST).
+  const porRol = prefsAvisos_('AVISOS_ROL'), dia2 = new Date(hoy + 'T12:00:00').getDay(), en7b = sumarDias_(hoy, 7);
+  Object.keys(porRol).forEach(function (rol) {
+    const pr = porRol[rol] || {}, sst = rol === 'admin' || rol === 'sst';
+    if (!Array.isArray(pr.correos) || pr.frec === 'no' || dia2 === 0 || dia2 === 6 || (pr.frec === 'semanal' && dia2 !== 1)) return;
+    const suyos = items.filter(function (x) { return sst || SOLO_SST.indexOf(x.tipo) === -1; });
+    const nuevo = suyos.filter(function (x) {
+      if (pr.frec === 'criticos') return x.nivel === 'vencido' && (x.fecha === ayer || dia2 === 1);
+      if (pr.frec === 'semanal') return x.fecha && x.fecha <= en7b;
+      return x.fecha && (x.fecha === hoy || x.fecha === manana || x.fecha === ayer);
+    });
+    if (!nuevo.length) return;
+    pr.correos.forEach(function (c) {
+      const correo = correoValido_(c); if (!correo || ya[correo]) return; ya[correo] = true;
+      if (!puedeEnviarCorreo_('baja')) return;
+      MailApp.sendEmail(correo, 'SG-SST ' + emp + ' (' + (ROLES[rol] || rol) + '): ' + nuevo.length + ' pendiente(s)',
+        'Resumen para el rol ' + (ROLES[rol] || rol) + ':\n\n' + nuevo.slice(0, 60).map(function (x) { return '· ' + (x.fecha ? x.fecha + ': ' : '') + x.texto; }).join('\n') +
+        '\n\nÁbrelo en el portal: Gestión → Hoy.' + (sitio ? '\n' + sitio : '') +
+        '\n\nCorreo automático del Portal SSTA. Para dejar de recibirlo, pídele al administrador que quite tu correo del rol.');
+      n++;
+    });
   });
   return n;
 }
@@ -9553,11 +10032,62 @@ function sinImagenesFalsas_(o, prof) {
 }
 
 
+/* ── v189: ayuda con IA (Claude, de Anthropic) para redactar ─────────────────────────────
+   Solo si el administrador pegó su clave de API (queda en las propiedades del script, nunca en
+   el sitio). Solo usuarios con sesión y rol distinto de «consulta». Antes de enviar se tapan
+   cédulas, teléfonos y correos; las pantallas de salud nunca la usan. Tope mensual de llamadas. */
+const IA_TOPE_MES_ = 400;
+const IA_TAREAS_ = {
+  redactar: 'Reescribe la descripción de un evento de seguridad y salud en el trabajo para que sea clara, objetiva y completa: qué hacía la persona, qué pasó, con qué, dónde y la' +
+    ' consecuencia. En tercera persona, en pasado, sin juicios ni culpas, sin inventar datos que no estén. Máximo 120 palabras. Responde solo con el texto.',
+  plan: 'Eres un profesional SST colombiano. Con la descripción y las causas de este evento, propone de 3 a 5 acciones correctivas o preventivas concretas siguiendo la jerarquía de' +
+    ' controles (eliminación, sustitución, ingeniería, administrativos, EPP). Una por línea, empezando con un verbo, sin numeración ni viñetas, sin nombres de personas.',
+  causas: 'Eres un investigador de accidentes de trabajo (Res. 1401 de 2007). Con esta descripción, propone causas posibles en dos grupos: «Causas inmediatas:» (actos y condiciones' +
+    ' subestándar) y «Causas básicas:» (factores personales y del trabajo). Máximo 4 por grupo, una por línea con guion. Son hipótesis a verificar, no conclusiones.',
+  hallazgo: 'Redacta este hallazgo de inspección o auditoría SST de forma clara y verificable: qué se encontró, dónde y qué requisito o riesgo implica. Máximo 60 palabras. Responde solo con el texto.'
+};
+function iaTapar_(t) {
+  return String(t || '').slice(0, 4000)
+    .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[correo]')
+    .replace(/\b\d[\d .-]{5,}\d\b/g, '[número]');
+}
+function iaClave_(body) {
+  const pr = PropertiesService.getScriptProperties(), k = String(body.clave || '').trim();
+  if (!k) { pr.deleteProperty('IA_CLAVE'); registrarEvento_('IA', 'IA', 'OK', 'Clave de IA quitada', '', '', 'config'); return { ok: true, activa: false }; }
+  if (!/^sk-ant-[\w-]{20,}$/.test(k)) return { ok: false, error: 'Esa no parece una clave de API de Anthropic (empieza por sk-ant-).' };
+  pr.setProperty('IA_CLAVE', k); registrarEvento_('IA', 'IA', 'OK', 'Clave de IA guardada', '', '', 'config');
+  return { ok: true, activa: true };
+}
+function ia_(body) {
+  if (CTX_.modo && !CTX_.u) return errSesion_();
+  if (CTX_.u && CTX_.u.rol === 'consulta') return errPermiso_('Tu rol es de solo consulta.');
+  const pr = PropertiesService.getScriptProperties(), clave = pr.getProperty('IA_CLAVE');
+  if (body.tarea === 'estado') return { ok: true, activa: !!clave };
+  if (!clave) return { ok: false, codigoError: 'SIN_IA', error: 'La ayuda con IA no está activada: el administrador debe pegar la clave en Administración.' };
+  const ins = IA_TAREAS_[body.tarea]; if (!ins) return { ok: false, error: 'Tarea de IA desconocida.' };
+  const texto = iaTapar_(body.texto); if (texto.replace(/\s/g, '').length < 15) return { ok: false, error: 'Escribe primero un poco más (al menos una frase).' };
+  const mes = hoyISO_().slice(0, 7), kUso = 'IA_USO_' + mes, uso = Number(pr.getProperty(kUso) || 0);
+  if (uso >= IA_TOPE_MES_) return { ok: false, error: 'Se llegó al tope de ' + IA_TOPE_MES_ + ' ayudas con IA de este mes.' };
+  let r;
+  try {
+    r = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      headers: { 'x-api-key': clave, 'anthropic-version': '2023-06-01' },
+      payload: JSON.stringify({ model: 'claude-haiku-5-5', max_tokens: 700, system: ins + ' Escribe en español de Colombia.',
+        messages: [{ role: 'user', content: (body.contexto ? 'Contexto: ' + iaTapar_(body.contexto).slice(0, 1500) + '\n\n' : '') + texto }] }) });
+  } catch (e) { return { ok: false, codigoError: 'TEMPORAL', error: 'No se pudo hablar con la IA. Intenta de nuevo.' }; }
+  if (r.getResponseCode() !== 200) return { ok: false, error: 'La IA respondió con error ' + r.getResponseCode() + (r.getResponseCode() === 401 ? ': la clave no es válida.' : '.') };
+  pr.setProperty(kUso, String(uso + 1));
+  let out = '';
+  try { out = (JSON.parse(r.getContentText()).content || []).filter(function (c) { return c.type === 'text'; }).map(function (c) { return c.text; }).join('').trim(); } catch (e) {}
+  return out ? { ok: true, texto: out, uso: uso + 1, tope: IA_TOPE_MES_ } : { ok: false, error: 'La IA no devolvió texto.' };
+}
+
+
     return {
       doGet: doGet,
       doPost: doPost,
       libro: __entorno.libro,
-      funciones: { verLibro: verLibro, verificarBitacora: verificarBitacora, revisarSesionObra: revisarSesionObra, codigoAdministrador: codigoAdministrador, asignarPersonaIds: asignarPersonaIds, respaldoSemanal: respaldoSemanal, probarRestauracion: probarRestauracion, restaurarDesdeRespaldo: restaurarDesdeRespaldo, instalarRespaldo: instalarRespaldo, vigilarClientes: vigilarClientes, instalarVigilancia: instalarVigilancia, instalarAvisosDiarios: instalarAvisosDiarios, informeMensual: informeMensual, avisoDiario: avisoDiario, archivoVistaPrevia: archivoVistaPrevia, archivoAnualVistaPrevia: archivoAnualVistaPrevia, archivarAniosAnteriores: archivarAniosAnteriores, avisoSemanal: avisoSemanal }
+      funciones: { verLibro: verLibro, verificarBitacora: verificarBitacora, revisarSesionObra: revisarSesionObra, codigoAdministrador: codigoAdministrador, migrarImagenesADrive: migrarImagenesADrive, asignarPersonaIds: asignarPersonaIds, respaldoSemanal: respaldoSemanal, probarRestauracion: probarRestauracion, restaurarDesdeRespaldo: restaurarDesdeRespaldo, instalarRespaldo: instalarRespaldo, vigilarClientes: vigilarClientes, instalarVigilancia: instalarVigilancia, instalarAvisosDiarios: instalarAvisosDiarios, informeMensual: informeMensual, actualizarEsquema: actualizarEsquema, avisoDiario: avisoDiario, archivoVistaPrevia: archivoVistaPrevia, archivoAnualVistaPrevia: archivoAnualVistaPrevia, archivarAniosAnteriores: archivarAniosAnteriores, avisoSemanal: avisoSemanal }
     };
   })();
   return __sgsst;
@@ -9569,6 +10099,7 @@ function sgsst__verLibro() { return modulo_sgsst_().funciones.verLibro.apply(nul
 function sgsst__verificarBitacora() { return modulo_sgsst_().funciones.verificarBitacora.apply(null, arguments); }
 function sgsst__revisarSesionObra() { return modulo_sgsst_().funciones.revisarSesionObra.apply(null, arguments); }
 function sgsst__codigoAdministrador() { return modulo_sgsst_().funciones.codigoAdministrador.apply(null, arguments); }
+function sgsst__migrarImagenesADrive() { return modulo_sgsst_().funciones.migrarImagenesADrive.apply(null, arguments); }
 function sgsst__asignarPersonaIds() { return modulo_sgsst_().funciones.asignarPersonaIds.apply(null, arguments); }
 function sgsst__respaldoSemanal() { return modulo_sgsst_().funciones.respaldoSemanal.apply(null, arguments); }
 function sgsst__probarRestauracion() { return modulo_sgsst_().funciones.probarRestauracion.apply(null, arguments); }
@@ -9578,6 +10109,7 @@ function sgsst__vigilarClientes() { return modulo_sgsst_().funciones.vigilarClie
 function sgsst__instalarVigilancia() { return modulo_sgsst_().funciones.instalarVigilancia.apply(null, arguments); }
 function sgsst__instalarAvisosDiarios() { return modulo_sgsst_().funciones.instalarAvisosDiarios.apply(null, arguments); }
 function sgsst__informeMensual() { return modulo_sgsst_().funciones.informeMensual.apply(null, arguments); }
+function sgsst__actualizarEsquema() { return modulo_sgsst_().funciones.actualizarEsquema.apply(null, arguments); }
 function sgsst__avisoDiario() { return modulo_sgsst_().funciones.avisoDiario.apply(null, arguments); }
 function sgsst__archivoVistaPrevia() { return modulo_sgsst_().funciones.archivoVistaPrevia.apply(null, arguments); }
 function sgsst__archivoAnualVistaPrevia() { return modulo_sgsst_().funciones.archivoAnualVistaPrevia.apply(null, arguments); }
